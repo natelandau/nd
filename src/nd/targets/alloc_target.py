@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 
 from nclutils import pp
 
-from nd.constants import TASK_RUNNING_STATE
 from nd.nomad import NomadClient
 from nd.targets.selection import pick_single, resolve_targets, select_one_candidate
 from nd.ui.prompts import (
@@ -90,7 +89,7 @@ class _TargetFilter:
     def task_names(self, alloc: AllocListStub) -> list[str]:
         """Return the allocation's task names, limited to running tasks when live-only."""
         if self.running_only:
-            return sorted(n for n, s in alloc.task_states.items() if s.state == TASK_RUNNING_STATE)
+            return alloc.running_task_names
         return sorted(alloc.task_states)
 
 

@@ -312,3 +312,30 @@ def test_alloc_list_stub_is_stuck_failure(
 
     # When / Then it is stuck only while broken, wanted, and unreplaced
     assert alloc.is_stuck_failure is expected
+
+
+def test_alloc_list_stub_decodes_allocated_resources_when_present_else_none():
+    """Verify AllocListStub reads AllocatedResources, and None when the key is absent."""
+    # Given listing payloads with and without allocated resources
+    base = (
+        '"ID": "a1", "Name": "web.web[0]", "NodeID": "n1", "JobID": "web", "TaskGroup": "web",'
+        ' "ClientStatus": "running", "DesiredStatus": "run", "CreateIndex": 1, "ModifyIndex": 2'
+    )
+    with_resources = (
+        "{" + base + ', "AllocatedResources": {"Tasks": {"app": {"Cpu": {"CpuShares": 500},'
+        ' "Memory": {"MemoryMB": 256, "MemoryMaxMB": 512}}}, "Shared": {}}}'
+    )
+
+    # When decoding both
+    full = msgspec.json.decode(with_resources.encode(), type=AllocListStub)
+    bare = msgspec.json.decode(("{" + base + "}").encode(), type=AllocListStub)
+
+    # Then the per-task reservation decodes, and is None when absent
+    assert full.allocated_resources is not None
+    task = full.allocated_resources.tasks["app"]
+    assert (task.cpu.cpu_shares, task.memory.memory_mb, task.memory.memory_max_mb) == (
+        500,
+        256,
+        512,
+    )
+    assert bare.allocated_resources is None

@@ -6,7 +6,8 @@ import httpx  # respx-bundled; used to build mocked responses
 import pytest
 import respx
 
-from tests.builders import alloc_stub, to_payload
+from nd.constants import CLIENT_STATS_TIMEOUT_SECONDS
+from tests.builders import alloc_stub, alloc_usage, to_payload
 from tests.helpers import NOMAD_TEST_ADDR, run_with_client
 
 
@@ -186,3 +187,39 @@ def test_read_log_reads_from_start(httpx2_mock: respx.Router):
     assert params["follow"] == "false"
     assert params["plain"] == "true"
     assert content == b"ok \xff\n"
+
+
+def test_stats_reads_client_endpoint(httpx2_mock: respx.Router):
+    """Verify allocations.stats reads the client stats endpoint with the short stats timeout."""
+    # Given a mocked allocation stats endpoint
+    route = httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/client/allocation/a1/stats").respond(
+        json=to_payload(alloc_usage({"app": (250.0, 1024)}))
+    )
+
+    # When reading the stats
+    usage = run_with_client(lambda client: client.allocations.stats("a1"))
+
+    # Then the request used the stats timeout and the task's MHz and bytes decode
+    assert route.calls.last.request.extensions["timeout"]["read"] == CLIENT_STATS_TIMEOUT_SECONDS
+    task = usage.tasks["app"].resource_usage
+    assert task is not None
+    assert task.cpu_stats is not None
+    assert task.memory_stats is not None
+    assert task.cpu_stats.total_ticks == 250.0
+    assert task.memory_stats.used_bytes == 1024
+
+
+def test_list_sends_resources_only_when_asked(httpx2_mock: respx.Router):
+    """Verify allocations.list adds resources=true only on request."""
+    # Given a mocked allocations listing
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/allocations").respond(json=[])
+
+    # When listing without and with resources
+    run_with_client(lambda client: client.allocations.list())
+    default_params = httpx2_mock.calls.last.request.url.params
+    run_with_client(lambda client: client.allocations.list(resources=True))
+    asked_params = httpx2_mock.calls.last.request.url.params
+
+    # Then the flag is absent by default and "true" when set
+    assert "resources" not in default_params
+    assert asked_params["resources"] == "true"

@@ -16,7 +16,6 @@ from nd.constants import (
     HEALTHY_ALLOC_STATUSES,
     POLL_INTERVAL_SECONDS,
     STOP_TIMEOUT_SECONDS,
-    TASK_RUNNING_STATE,
 )
 from nd.nomad.errors import NomadDecodeError, NomadError
 from nd.nomad.models import decode_json
@@ -336,13 +335,7 @@ def running_task_names(allocs: list[AllocListStub]) -> list[str]:
     During a stop the main tasks die first and post-stop lifecycle tasks run
     afterward, so the still-running set surfaces the post-stop / cleanup tasks.
     """
-    names = {
-        name
-        for alloc in allocs
-        for name, state in alloc.task_states.items()
-        if state.state == TASK_RUNNING_STATE
-    }
-    return sorted(names)
+    return sorted({name for alloc in allocs for name in alloc.running_task_names})
 
 
 def phase_text(allocs: list[AllocListStub], *, pending: int) -> str:

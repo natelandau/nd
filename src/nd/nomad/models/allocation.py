@@ -6,8 +6,9 @@ from datetime import UTC, datetime
 
 import msgspec
 
-from nd.constants import FAILED_ALLOC_STATUSES, TERMINAL_ALLOC_STATUSES
+from nd.constants import FAILED_ALLOC_STATUSES, TASK_RUNNING_STATE, TERMINAL_ALLOC_STATUSES
 from nd.nomad.models import NomadModel
+from nd.nomad.models.stats import AllocatedResources  # noqa: TC001  msgspec resolves field types at runtime
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Desired statuses Nomad assigns to allocations it has retired (rescheduled, drained,
@@ -118,6 +119,8 @@ class AllocListStub(NomadModel, frozen=True, kw_only=True):
     # Unix-nanosecond timestamp of when Nomad created (placed) this allocation; used as
     # the run-time anchor when a task's StartedAt is unavailable.
     create_time: int = 0
+    # Present only when listed with ``resources=true``.
+    allocated_resources: AllocatedResources | None = None
     create_index: int
     modify_index: int
 
@@ -125,6 +128,17 @@ class AllocListStub(NomadModel, frozen=True, kw_only=True):
     def task_states(self) -> dict[str, TaskState]:
         """Per-task run state, with Nomad's null (tasks not yet started) read as empty."""
         return self.task_states_raw or {}
+
+    @property
+    def running_task_names(self) -> list[str]:
+        """Sorted names of the tasks in the running state.
+
+        Use this to pick the tasks that can be signaled, exec'd into, or measured, since
+        prestart, poststop, and unstarted tasks have no live process.
+        """
+        return sorted(
+            name for name, state in self.task_states.items() if state.state == TASK_RUNNING_STATE
+        )
 
     @property
     def is_terminal(self) -> bool:
