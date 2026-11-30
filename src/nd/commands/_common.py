@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from time import perf_counter
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Protocol
+from typing import TYPE_CHECKING, Annotated, NoReturn, Protocol
 
 import typer
 from nclutils import pp
@@ -91,15 +91,15 @@ class StepLike(Protocol):
     def sub(self, text: str) -> None: ...
 
 
-async def record_step(
-    coro: Awaitable[Any],
+async def record_step[T](
+    coro: Awaitable[T],
     *,
     step: StepLike | None,
     verbose: int,
     method: str,
     path: str,
     count_items: bool = False,
-) -> Any:  # noqa: ANN401
+) -> T:
     """Await one API call, recording the request on the progress step per verbosity.
 
     The default view stays quiet; ``-v`` names the ``<method> /v1<path>`` request, and

@@ -15,6 +15,7 @@ from nd.commands.status.report import correlate_nodes
 
 if TYPE_CHECKING:
     from nd.commands.status.report import HostJobRow, HostPanel, StatusReport
+    from nd.commands.status.usage import HostUsage, TaskUsage
 
 
 class ClusterJson(msgspec.Struct, frozen=True, kw_only=True):
@@ -120,8 +121,39 @@ class HostJson(msgspec.Struct, frozen=True, kw_only=True):
     jobs: list[HostJobJson]
 
 
+class UsageTaskJson(msgspec.Struct, frozen=True, kw_only=True):
+    """Live usage of one task. Unknown figures are null."""
+
+    job: str
+    allocation_id: str
+    task: str
+    cpu_mhz: float | None
+    memory_bytes: int | None
+    memory_limit_bytes: int | None
+
+
+class UsageHostJson(msgspec.Struct, frozen=True, kw_only=True):
+    """Live usage of one host. Figures are null when the host's stats are unavailable.
+
+    Percentages run from 0 to 100, rounded to one decimal. ``cpu_capacity_mhz`` is the
+    CPU that jobs can use: the node's total minus the share reserved for the OS.
+    """
+
+    id: str | None
+    name: str
+    cpu_percent: float | None
+    cpu_capacity_mhz: int | None
+    memory_used_bytes: int | None
+    memory_total_bytes: int | None
+    memory_allocated_percent: float | None
+    tasks: list[UsageTaskJson]
+
+
 class StatusJson(msgspec.Struct, frozen=True, kw_only=True):
-    """The whole ``nd status --json`` document. ``hosts`` is present only with ``--hosts``."""
+    """The whole ``nd status --json`` document.
+
+    ``hosts`` is present only with ``--hosts``, and ``usage`` only with ``--usage``.
+    """
 
     health: str
     cluster: ClusterJson
@@ -133,16 +165,20 @@ class StatusJson(msgspec.Struct, frozen=True, kw_only=True):
     deployments: list[DeploymentJson]
     problem_evaluations: list[EvaluationJson]
     hosts: list[HostJson] | msgspec.UnsetType = msgspec.UNSET
+    usage: list[UsageHostJson] | msgspec.UnsetType = msgspec.UNSET
 
 
 def build_status_json(
-    report: StatusReport, host_panels: list[HostPanel] | None = None
+    report: StatusReport,
+    host_panels: list[HostPanel] | None = None,
+    usage_hosts: list[HostUsage] | None = None,
 ) -> StatusJson:
     """Translate a status report into the JSON document scripts and agents read.
 
     Args:
         report: The computed cluster snapshot.
         host_panels: Per-host panels for ``--hosts``; None leaves the ``hosts`` key out.
+        usage_hosts: Per-host resource usage for ``--usage``; None leaves the ``usage`` key out.
 
     Returns:
         StatusJson: The document, ready for `print_json`.
@@ -209,6 +245,34 @@ def build_status_json(
             for e in report.evals_problem
         ],
         hosts=msgspec.UNSET if host_panels is None else [_host_json(h) for h in host_panels],
+        usage=msgspec.UNSET if usage_hosts is None else [_usage_host_json(u) for u in usage_hosts],
+    )
+
+
+def _usage_host_json(host: HostUsage) -> UsageHostJson:
+    """Translate one host's usage into its JSON form, turning the allocated fraction into a percent."""
+    fraction = host.memory_allocated_fraction
+    return UsageHostJson(
+        id=host.node.link_id,
+        name=host.node.name,
+        cpu_percent=None if host.cpu_percent is None else round(host.cpu_percent, 1),
+        cpu_capacity_mhz=host.cpu_capacity_mhz,
+        memory_used_bytes=host.memory_used_bytes,
+        memory_total_bytes=host.memory_total_bytes,
+        memory_allocated_percent=None if fraction is None else round(fraction * 100, 1),
+        tasks=[_usage_task_json(task) for task in host.tasks],
+    )
+
+
+def _usage_task_json(task: TaskUsage) -> UsageTaskJson:
+    """Translate one task's usage into its JSON form."""
+    return UsageTaskJson(
+        job=task.job_name,
+        allocation_id=task.alloc_id,
+        task=task.task,
+        cpu_mhz=task.cpu_mhz,
+        memory_bytes=task.memory_bytes,
+        memory_limit_bytes=task.memory_limit_bytes,
     )
 
 

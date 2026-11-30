@@ -10,8 +10,9 @@ import pytest
 
 from nd.commands.status.json_output import build_status_json
 from nd.commands.status.report import build_host_report, build_report
+from nd.commands.status.usage import HostUsage, TaskUsage
 from nd.nomad.config import NomadConfig
-from tests.builders import agent_member, alloc_stub, job_stub, node_stub
+from tests.builders import agent_member, alloc_stub, job_stub, node_row, node_stub
 from tests.helpers import NOMAD_TEST_ADDR
 
 _CONFIG = NomadConfig(address=NOMAD_TEST_ADDR)
@@ -110,3 +111,88 @@ def test_build_status_json_host_started_at(run_start_ns: int, expected: str | No
 
     # Then the host's job carries the expected start time
     assert document["hosts"][0]["jobs"][0]["started_at"] == expected
+
+
+def test_build_status_json_includes_usage_when_given() -> None:
+    """Verify usage hosts carry the contract field names and null values without stats."""
+    # Given one host with stats and one whose stats request failed
+    report = build_report(nodes=[], jobs=[], allocs=[], config=_CONFIG)
+    with_stats = HostUsage(
+        node=node_row("n1", "id-1"),
+        stats_available=True,
+        cpu_percent=12.345,
+        cpu_capacity_mhz=4000,
+        memory_used_bytes=2048,
+        memory_total_bytes=4096,
+        memory_allocated_fraction=0.12345,
+        tasks=[
+            TaskUsage(
+                job_id="web-id",
+                job_name="web",
+                alloc_id="a1",
+                task="app",
+                show_alloc=False,
+                cpu_mhz=50.0,
+                memory_bytes=1024,
+                memory_limit_bytes=2048,
+            )
+        ],
+    )
+    without_stats = HostUsage(
+        node=node_row("n2", None),
+        stats_available=False,
+        cpu_percent=None,
+        cpu_capacity_mhz=None,
+        memory_used_bytes=None,
+        memory_total_bytes=None,
+        memory_allocated_fraction=None,
+        tasks=[],
+    )
+
+    # When building the document with usage
+    document = _encoded(build_status_json(report, usage_hosts=[with_stats, without_stats]))
+
+    # Then the fields match the contract and missing stats are null
+    assert document["usage"] == [
+        {
+            "id": "id-1",
+            "name": "n1",
+            "cpu_percent": 12.3,
+            "cpu_capacity_mhz": 4000,
+            "memory_used_bytes": 2048,
+            "memory_total_bytes": 4096,
+            "memory_allocated_percent": 12.3,
+            "tasks": [
+                {
+                    "job": "web",
+                    "allocation_id": "a1",
+                    "task": "app",
+                    "cpu_mhz": 50.0,
+                    "memory_bytes": 1024,
+                    "memory_limit_bytes": 2048,
+                }
+            ],
+        },
+        {
+            "id": None,
+            "name": "n2",
+            "cpu_percent": None,
+            "cpu_capacity_mhz": None,
+            "memory_used_bytes": None,
+            "memory_total_bytes": None,
+            "memory_allocated_percent": None,
+            "tasks": [],
+        },
+    ]
+
+
+def test_build_status_json_omits_usage_by_default() -> None:
+    """Verify the usage key is absent unless usage hosts are given."""
+    # Given a report
+    report = build_report(nodes=[], jobs=[], allocs=[], config=_CONFIG)
+
+    # When building without usage hosts
+    document = _encoded(build_status_json(report))
+
+    # Then the key is not in the document
+    assert "usage" not in document

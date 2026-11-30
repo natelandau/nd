@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 # The `.test` TLD never resolves, so a route the test forgot to mock cannot reach a real host
 NOMAD_TEST_ADDR = "http://nomad.test:4646"
 
+MIB = 2**20
+GIB = 2**30
+
 
 def run_with_client[T](call: Callable[[NomadClient], Awaitable[T]]) -> T:
     """Run an async call against a client for the mock cluster, then close the client.
