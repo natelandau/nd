@@ -5,10 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
+from rich.style import Style
+from rich.text import Text
+
 from nd.ui.links import WebUi, file_link
 
 if TYPE_CHECKING:
-    import pytest
+    from collections.abc import Callable
 
 
 def test_webui_job_links_jobs_route() -> None:
@@ -33,6 +37,26 @@ def test_webui_node_links_clients_route() -> None:
 
     # Then it is Rich link markup targeting the clients route
     assert markup == "[link=https://nomad.example.org/ui/clients/ebd78455]worker-1[/link]"
+
+
+@pytest.mark.parametrize(
+    ("build", "route"),
+    [pytest.param(WebUi.job, "jobs", id="job"), pytest.param(WebUi.node, "clients", id="node")],
+)
+def test_webui_link_shows_markup_characters_literally(
+    build: Callable[[WebUi, str, str], str], route: str
+) -> None:
+    """Verify markup characters in the ID and label neither break the link nor style the label."""
+    # Given a WebUi, and an ID and a label holding markup characters
+    web = WebUi("http://nomad:4646")
+
+    # When building a link and parsing it as Rich markup
+    rendered = Text.from_markup(build(web, "a]b [x", "[red]x"))
+
+    # Then the label shows literally and the link targets the percent-encoded ID
+    assert rendered.plain == "[red]x"
+    link = Style.parse(str(rendered.spans[0].style)).link
+    assert link == f"http://nomad:4646/ui/{route}/a%5Db%20%5Bx"
 
 
 def test_file_link_resolves_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

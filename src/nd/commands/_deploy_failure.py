@@ -181,7 +181,7 @@ def _alloc_section(alloc: FailedAlloc, ui: WebUi) -> Group:
     heading = Text.from_markup(
         f"{status_cell(alloc.client_status)} {untrusted_markup(alloc.name)} "
         f"{muted(short_id(alloc.alloc_id))} on "
-        f"{ui.node(node_id=alloc.node_id, label=untrusted_markup(alloc.node))}"
+        f"{ui.node(node_id=alloc.node_id, label=alloc.node)}"
     )
     table = status_table("TASK", "EVENT", "MESSAGE", overflow="fold")
     for task in alloc.tasks:
@@ -213,7 +213,5 @@ def render_deploy_failure(outcome: DeployOutcome, *, ui: WebUi) -> None:
         if index:
             sections.append(Text())
         sections.append(_alloc_section(alloc, ui))
-    title = (
-        f"Failed allocations of {ui.job(job_id=outcome.name, label=untrusted_markup(outcome.name))}"
-    )
+    title = f"Failed allocations of {ui.job(job_id=outcome.name, label=outcome.name)}"
     pp.console().print(titled_panel(Group(*sections), title=title, border_style="red", expand=True))

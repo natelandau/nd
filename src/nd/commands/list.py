@@ -21,6 +21,7 @@ from nd.ui.json_output import print_json
 from nd.ui.links import WebUi
 from nd.ui.panels import status_table, titled_panel
 from nd.ui.styles import status_cell
+from nd.ui.text import untrusted_markup
 
 if TYPE_CHECKING:
     from nd.jobfiles import JobFile
@@ -105,14 +106,14 @@ def _render(rows: list[ListRow], ui_base: str) -> None:
     table = status_table("JOB", "STATUS", "FILE")
     for row in rows:
         label = row.job_name or "?"
-        name = web.job(row.link_id, label) if row.link_id else label
+        name = web.job(row.link_id, label) if row.link_id else untrusted_markup(label)
         # "not deployed" is not a Nomad status, so style it muted rather than via status_cell.
         cell = (
             status_cell(row.cluster_status)
             if row.cluster_status != NOT_DEPLOYED
             else f"[dim]• {NOT_DEPLOYED}[/]"
         )
-        table.add_row(name, cell, row.path)
+        table.add_row(name, cell, untrusted_markup(row.path))
     pp.console().print(titled_panel(table, "Job files"))
 
 
