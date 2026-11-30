@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 import msgspec
 
 from nd.commands.doctor.findings import DoctorSnapshot, JobDrift
+from nd.commands.status.report import NodeRow
+from nd.nomad.config import NomadConfig
 from nd.nomad.models.agent import AgentMember
 from nd.nomad.models.allocation import (
     AllocDeploymentStatus,
@@ -38,8 +40,26 @@ from nd.nomad.models.job import (
     VolumeRequestSpec,
 )
 from nd.nomad.models.node import Node, NodeListStub
+from nd.nomad.models.stats import (
+    AllocatedCpu,
+    AllocatedMemory,
+    AllocatedResources,
+    AllocResourceUsage,
+    CpuStats,
+    HostCpuStats,
+    HostMemoryStats,
+    HostStats,
+    MemoryStats,
+    NodeCpu,
+    NodeMemory,
+    NodeResources,
+    ResourceUsage,
+    TaskAllocatedResources,
+    TaskResourceUsage,
+)
 from nd.nomad.models.volume import HostVolumeListStub
 from nd.volumefiles import VolumeSpec
+from tests.helpers import NOMAD_TEST_ADDR
 
 if TYPE_CHECKING:
     from nd.nomad.models import NomadModel
@@ -106,6 +126,15 @@ def task_state(
         last_restart_raw=last_restart,
         events_raw=events,
     )
+
+
+def running_task_states(*tasks: str) -> dict[str, TaskState]:
+    """Build task states that mark each named task as running.
+
+    Returns:
+        dict[str, TaskState]: A running state per task name.
+    """
+    return {task: task_state() for task in tasks}
 
 
 def task_event(event_type: str = "Terminated", message: str = "Exit Code: 1") -> TaskEvent:
@@ -258,6 +287,7 @@ def alloc_stub(
     job_version: int = 0,
     healthy: bool | None = None,
     task_states: dict[str, TaskState] | None = None,
+    allocated_resources: AllocatedResources | None = None,
 ) -> AllocListStub:
     """Build an allocation list entry; the name defaults to `<job_id>.<task_group>[0]`.
 
@@ -274,6 +304,7 @@ def alloc_stub(
         desired_status=desired_status,
         next_allocation=next_allocation,
         task_states_raw=task_states,
+        allocated_resources=allocated_resources,
         create_time=create_time,
         job_version=job_version,
         deployment_status=AllocDeploymentStatus(healthy=healthy),
@@ -290,6 +321,8 @@ def node_stub(
     drain: bool = False,
     eligibility: str = "eligible",
     address: str = "10.0.0.1",
+    node_resources: NodeResources | None = None,
+    reserved_resources: NodeResources | None = None,
 ) -> NodeListStub:
     """Build a node list entry; the ID defaults to the name.
 
@@ -306,6 +339,8 @@ def node_stub(
         scheduling_eligibility=eligibility,
         status=status,
         version="1.9.0",
+        node_resources=node_resources,
+        reserved_resources=reserved_resources,
         create_index=1,
         modify_index=2,
     )
@@ -476,3 +511,95 @@ def doctor_snapshot(
         drift_not_checked=drift_not_checked,
         now_ns=now_ns,
     )
+
+
+def alloc_usage(tasks: dict[str, tuple[float, int]]) -> AllocResourceUsage:
+    """Build an allocation's live usage from each task's MHz and memory bytes.
+
+    Memory counts as RSS-measured, so the bytes are what `used_bytes` reports.
+
+    Returns:
+        AllocResourceUsage: The usage, with the allocation total the sum of its tasks.
+    """
+    task_usage = {
+        name: TaskResourceUsage(
+            resource_usage=ResourceUsage(
+                cpu_stats=CpuStats(total_ticks=mhz),
+                memory_stats=MemoryStats(rss=used, measured_raw=["RSS"]),
+            )
+        )
+        for name, (mhz, used) in tasks.items()
+    }
+    return AllocResourceUsage(
+        resource_usage=ResourceUsage(
+            cpu_stats=CpuStats(total_ticks=sum(mhz for mhz, _ in tasks.values())),
+            memory_stats=MemoryStats(
+                rss=sum(used for _, used in tasks.values()), measured_raw=["RSS"]
+            ),
+        ),
+        tasks_raw=task_usage,
+    )
+
+
+def host_stats(*, cpu_percents: list[float], used: int, total: int) -> HostStats:
+    """Build a node's live usage from per-core utilization and memory bytes.
+
+    Returns:
+        HostStats: The host usage.
+    """
+    return HostStats(
+        memory=HostMemoryStats(total=total, used=used),
+        cpu_raw=[
+            HostCpuStats(cpu=f"cpu{index}", total=percent)
+            for index, percent in enumerate(cpu_percents)
+        ],
+    )
+
+
+def allocated(tasks: dict[str, tuple[int, int, int]]) -> AllocatedResources:
+    """Build an allocation's reservations from each task's MHz, memory MB, and max memory MB.
+
+    Returns:
+        AllocatedResources: The reservations.
+    """
+    return AllocatedResources(
+        tasks_raw={
+            name: TaskAllocatedResources(
+                cpu=AllocatedCpu(cpu_shares=mhz),
+                memory=AllocatedMemory(memory_mb=memory_mb, memory_max_mb=memory_max_mb),
+            )
+            for name, (mhz, memory_mb, memory_max_mb) in tasks.items()
+        }
+    )
+
+
+def node_resources(*, cpu_mhz: int, memory_mb: int) -> NodeResources:
+    """Build a node's capacity, total or reserved.
+
+    Returns:
+        NodeResources: The capacity.
+    """
+    return NodeResources(cpu=NodeCpu(cpu_shares=cpu_mhz), memory=NodeMemory(memory_mb=memory_mb))
+
+
+def node_row(name: str, link_id: str | None = "n1") -> NodeRow:
+    """Build a unified machine row; a None `link_id` makes it a server-only host."""
+    return NodeRow(
+        name=name,
+        address="10.0.0.1",
+        role="client",
+        role_healthy=True,
+        status="ready",
+        eligible=True,
+        version="1.9.0",
+        link_id=link_id,
+    )
+
+
+def nomad_config() -> NomadConfig:
+    """Build connection settings for the mock cluster in the default region and namespace.
+
+    Returns:
+        NomadConfig: Settings pointing at ``NOMAD_TEST_ADDR``.
+    """
+    return NomadConfig(address=NOMAD_TEST_ADDR, region="global", namespace="default")

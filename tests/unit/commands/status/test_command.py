@@ -2,16 +2,32 @@
 
 import asyncio
 import json
+from collections.abc import Callable, Container
 
+import httpx
+import httpx2
 import pytest
 import respx
+from nclutils import pp
 from pytest_mock import MockerFixture
+from rich.console import Console
+from typer.testing import Result
 
 from nd import cli
 from nd.commands import status
 from nd.commands.status.command import _collect
 from nd.commands.status.report import Health
-from tests.builders import agent_member, alloc_stub, job_stub, node_stub, to_payload
+from nd.nomad.errors import StatsPermissionError
+from tests.builders import (
+    agent_member,
+    alloc_stub,
+    alloc_usage,
+    host_stats,
+    job_stub,
+    node_stub,
+    to_payload,
+)
+from tests.helpers import GIB, MIB, capture_output
 
 
 @pytest.fixture
@@ -161,3 +177,166 @@ def test_status_command_prints_json(args: list[str], expected_keys: set[str], ty
     document = json.loads(result.stdout)
     assert set(document) == expected_keys
     assert document["health"] == "healthy"
+
+
+@pytest.fixture
+def mocked_usage(mocked_cluster: None, httpx2_mock: respx.Router, nomad_env: str) -> None:
+    """Add the stats endpoints `nd status --usage` reads for the mocked node and allocation."""
+    httpx2_mock.get(f"{nomad_env}/v1/client/allocation/a1/stats").respond(
+        json=to_payload(alloc_usage({"web": (100.0, 256 * MIB)}))
+    )
+    httpx2_mock.get(f"{nomad_env}/v1/client/stats").respond(
+        json=to_payload(host_stats(cpu_percents=[10.0], used=GIB, total=4 * GIB))
+    )
+
+
+@pytest.mark.usefixtures("mocked_cluster")
+def test_status_default_sends_no_stats_or_resources_request(
+    httpx2_mock: respx.Router, typer_runner
+) -> None:
+    """Verify plain `nd status` makes no stats request and never asks for resources."""
+    # Given a fully mocked cluster
+    # When running the default dashboard
+    result = typer_runner.invoke(status.app, [])
+
+    # Then no stats path or resources parameter was requested
+    assert result.exit_code == 0
+    requests = [call.request for call in httpx2_mock.calls]
+    assert requests
+    assert not any(request.url.path.startswith("/v1/client/") for request in requests)
+    assert not any("resources" in request.url.params for request in requests)
+
+
+@pytest.mark.usefixtures("mocked_usage")
+@pytest.mark.parametrize(
+    ("args", "read_output", "expected"),
+    [
+        pytest.param(
+            ["status", "--usage"],
+            lambda _result, console: console.export_text(),
+            "srv1",
+            id="dashboard",
+        ),
+        pytest.param(
+            ["status", "--usage", "--json"],
+            lambda result, _console: json.loads(result.stdout),
+            "usage",
+            id="json",
+        ),
+    ],
+)
+def test_status_usage_prints_view(
+    typer_runner,
+    args: list[str],
+    read_output: Callable[[Result, Console], Container[str]],
+    expected: str,
+) -> None:
+    """Verify `nd status --usage` shows each host, and its JSON form adds a usage array."""
+    # Given a cluster with stats endpoints
+    console = capture_output()
+
+    # When running the usage view
+    result = typer_runner.invoke(cli.app, args)
+
+    # Then it exits cleanly and the output carries the host or the usage key
+    assert result.exit_code == 0
+    assert expected in read_output(result, console)
+
+
+@pytest.mark.usefixtures("nomad_env")
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--usage", "--hosts"], id="usage-and-hosts"),
+        pytest.param(["--watch"], id="watch-without-usage"),
+        pytest.param(["--usage", "--watch", "--json"], id="watch-with-json"),
+    ],
+)
+def test_status_rejects_invalid_flag_combinations(
+    httpx2_mock: respx.Router, typer_runner, args: list[str]
+) -> None:
+    """Verify conflicting flags exit 2 before any request is made."""
+    # Given a mocked cluster
+    # When invoking with an invalid flag combination
+    result = typer_runner.invoke(status.app, args)
+
+    # Then it exits with a usage error and sends nothing
+    assert result.exit_code == 2
+    assert len(httpx2_mock.calls) == 0
+
+
+@pytest.mark.usefixtures("mocked_cluster")
+def test_status_usage_permission_error_exits_1(
+    httpx2_mock: respx.Router, nomad_env: str, typer_runner
+) -> None:
+    """Verify a token refused on every stats request fails with StatsPermissionError."""
+    # Given stats routes that all return 403
+    httpx2_mock.get(f"{nomad_env}/v1/client/allocation/a1/stats").respond(403, text="denied")
+    httpx2_mock.get(f"{nomad_env}/v1/client/stats").respond(403, text="denied")
+
+    # When running the usage view
+    result = typer_runner.invoke(status.app, ["--usage"])
+
+    # Then it exits 1 with the permission error
+    assert result.exit_code == 1
+    assert isinstance(result.exception, StatsPermissionError)
+
+
+def _interrupt_on_sleep(mocker: MockerFixture, *, count: int) -> list[float]:
+    """Patch the watch loop's sleep to record each wait and raise Ctrl-C on the given one."""
+    sleeps: list[float] = []
+
+    async def record_then_interrupt(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == count:
+            raise KeyboardInterrupt
+
+    mocker.patch("nd.commands.status.command.asyncio.sleep", record_then_interrupt)
+    return sleeps
+
+
+@pytest.mark.usefixtures("mocked_usage")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(httpx2.ConnectError("down"), id="connection-error"),
+        pytest.param(httpx.Response(500, text="boom [/] [bold"), id="markup-in-body"),
+    ],
+)
+def test_status_watch_keeps_running_after_failed_refresh(
+    httpx2_mock: respx.Router,
+    nomad_env: str,
+    mocker: MockerFixture,
+    typer_runner,
+    failure: httpx2.ConnectError | httpx.Response,
+) -> None:
+    """Verify a failed refresh keeps the last frame and the loop continues until Ctrl-C."""
+    # Given a node list that succeeds once, then fails
+    httpx2_mock.get(f"{nomad_env}/v1/nodes").mock(
+        side_effect=[httpx.Response(200, json=[to_payload(node_stub("srv1"))]), failure]
+    )
+    sleeps = _interrupt_on_sleep(mocker, count=2)
+
+    # When watching usage
+    result = typer_runner.invoke(status.app, ["--usage", "--watch"])
+
+    # Then the second refresh failed without ending the loop, and Ctrl-C exits 0
+    assert result.exit_code == 0
+    assert len(sleeps) == 2
+
+
+@pytest.mark.usefixtures("mocked_usage")
+def test_status_watch_shows_request_tree_on_first_refresh_only(
+    mocker: MockerFixture, typer_runner
+) -> None:
+    """Verify -v with --watch prints the request tree once instead of on every refresh."""
+    # Given a watch that runs three refreshes
+    _interrupt_on_sleep(mocker, count=3)
+    step = mocker.spy(pp, "step")
+
+    # When watching usage at -v
+    result = typer_runner.invoke(status.app, ["--usage", "--watch", "-v"])
+
+    # Then only the first refresh opened a progress step
+    assert result.exit_code == 0
+    assert step.call_count == 1

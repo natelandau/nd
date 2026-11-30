@@ -50,3 +50,7 @@ class NomadNotFoundError(NomadHTTPError):
 
 class NomadServerError(NomadHTTPError):
     """HTTP 5xx: server-side failure."""
+
+
+class StatsPermissionError(NomadError):
+    """Raised when Nomad refuses every resource stats request."""

@@ -10,8 +10,13 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from contextlib import AbstractAsyncContextManager
 
-from nd.constants import LOGS_TAIL_BYTES_PER_LINE, LOGS_TAIL_MIN_BYTES
+from nd.constants import (
+    CLIENT_STATS_TIMEOUT_SECONDS,
+    LOGS_TAIL_BYTES_PER_LINE,
+    LOGS_TAIL_MIN_BYTES,
+)
 from nd.nomad.models.allocation import AllocListStub
+from nd.nomad.models.stats import AllocResourceUsage
 from nd.nomad.resources.base import BaseResource
 
 _LOG_LINE = re.compile(r"[^\n]*\n|[^\n]+\Z")
@@ -40,9 +45,36 @@ def split_log_lines(text: str, *, keepends: bool = False) -> list[str]:
 class AllocationsResource(BaseResource):
     """Read and lifecycle access to Nomad allocations."""
 
-    async def list(self) -> builtins.list[AllocListStub]:
-        """List all allocations (``GET /v1/allocations``), following pagination."""
-        return await self._paginate_list(path="/allocations", item_type=AllocListStub)
+    async def list(self, *, resources: bool = False) -> builtins.list[AllocListStub]:
+        """List all allocations (``GET /v1/allocations``), following pagination.
+
+        Args:
+            resources: Also fetch each allocation's reserved resources, which the usage
+                view needs to compare against live use.
+        """
+        params = {"resources": "true"} if resources else None
+        return await self._paginate_list(
+            path="/allocations", item_type=AllocListStub, params=params
+        )
+
+    async def stats(self, alloc_id: str) -> AllocResourceUsage:
+        """Read an allocation's live CPU and memory use.
+
+        ``GET /v1/client/allocation/:alloc_id/stats``. Use it to show what each task
+        consumes right now. The request waits at most ``CLIENT_STATS_TIMEOUT_SECONDS``.
+
+        Args:
+            alloc_id: Allocation to read.
+
+        Returns:
+            AllocResourceUsage: Usage of the allocation and of each task.
+        """
+        response = await self._transport.request(
+            method="GET",
+            path=f"/client/allocation/{alloc_id}/stats",
+            request_timeout=CLIENT_STATS_TIMEOUT_SECONDS,
+        )
+        return self._decode(response=response, type_=AllocResourceUsage)
 
     async def signal(self, alloc_id: str, *, signal: str, task: str) -> None:
         """Send a signal to one task in an allocation.

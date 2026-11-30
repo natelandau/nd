@@ -4,7 +4,6 @@ import pytest
 
 from nd.commands.status.render import render_hosts, render_report
 from nd.commands.status.report import build_host_report, build_report
-from nd.nomad.config import NomadConfig
 from tests.builders import (
     agent_member,
     alloc_stub,
@@ -13,17 +12,18 @@ from tests.builders import (
     host_volume_stub,
     job_stub,
     node_stub,
+    nomad_config,
 )
 from tests.helpers import NOMAD_TEST_ADDR, capture_output
-
-_CONFIG = NomadConfig(address=NOMAD_TEST_ADDR, region="global", namespace="default")
 
 
 def test_render_report_shows_health_nodes_and_addresses() -> None:
     """Verify a healthy report prints the verdict, node names, and node addresses."""
     # Given a healthy report with two ready nodes carrying addresses
     nodes = [node_stub("srv1", address="10.0.0.11"), node_stub("srv2", address="10.0.0.12")]
-    report = build_report(nodes=nodes, jobs=[job_stub()], allocs=[alloc_stub()], config=_CONFIG)
+    report = build_report(
+        nodes=nodes, jobs=[job_stub()], allocs=[alloc_stub()], config=nomad_config()
+    )
     console = capture_output()
 
     # When rendering it
@@ -44,7 +44,9 @@ def test_render_report_jobs_panel_shows_degraded_for_unreplaced_failure() -> Non
         alloc_stub("d1", job_id="diun", node_id="srv1", client_status="running"),
         alloc_stub("d2", job_id="diun", node_id="srv2", client_status="failed"),
     ]
-    report = build_report(nodes=nodes, jobs=[job_stub("diun")], allocs=allocs, config=_CONFIG)
+    report = build_report(
+        nodes=nodes, jobs=[job_stub("diun")], allocs=allocs, config=nomad_config()
+    )
     console = capture_output()
 
     # When rendering it
@@ -62,7 +64,7 @@ def test_render_report_nodes_panel_shows_alloc_count() -> None:
         alloc_stub("a2", node_id="srv1", client_status="running"),
         alloc_stub("a3", node_id="srv1", client_status="pending"),
     ]
-    report = build_report(nodes=[node_stub("srv1")], jobs=[], allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=[node_stub("srv1")], jobs=[], allocs=allocs, config=nomad_config())
     console = capture_output()
 
     # When rendering it
@@ -79,7 +81,7 @@ def test_render_report_jobs_panel_shows_nodes_column() -> None:
     # Given a job whose allocations are deployed on two nodes
     nodes = [node_stub("srv1"), node_stub("srv2")]
     allocs = [alloc_stub("a1", node_id="srv1"), alloc_stub("a2", node_id="srv2")]
-    report = build_report(nodes=nodes, jobs=[job_stub("web")], allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=[job_stub("web")], allocs=allocs, config=nomad_config())
     console = capture_output()
 
     # When rendering it
@@ -98,7 +100,7 @@ def test_render_report_clean_cluster_shows_metrics_without_activity_panel() -> N
         nodes=[node_stub()],
         jobs=[job_stub()],
         allocs=[],
-        config=_CONFIG,
+        config=nomad_config(),
         members=[agent_member(addr="10.0.0.1")],
         leader="10.0.0.1:4647",
     )
@@ -121,7 +123,7 @@ def test_render_report_lists_all_jobs() -> None:
     """Verify every job is rendered, healthy or not."""
     # Given both running and dead jobs
     jobs = [job_stub("web"), job_stub("batch", status="dead")]
-    report = build_report(nodes=[node_stub()], jobs=jobs, allocs=[], config=_CONFIG)
+    report = build_report(nodes=[node_stub()], jobs=jobs, allocs=[], config=nomad_config())
     console = capture_output()
 
     # When rendering it
@@ -148,7 +150,12 @@ def test_render_report_combines_servers_into_nodes_table() -> None:
         agent_member("rpi1.global", addr="10.0.0.2"),
     ]
     report = build_report(
-        nodes=nodes, jobs=[], allocs=[], config=_CONFIG, members=members, leader="10.0.0.1:4647"
+        nodes=nodes,
+        jobs=[],
+        allocs=[],
+        config=nomad_config(),
+        members=members,
+        leader="10.0.0.1:4647",
     )
     console = capture_output()
 
@@ -170,7 +177,7 @@ def test_render_report_shows_activity_panel_when_present() -> None:
         nodes=[],
         jobs=[],
         allocs=[],
-        config=_CONFIG,
+        config=nomad_config(),
         members=[agent_member(addr="10.0.0.1")],
         leader="10.0.0.1:4647",
         deployments=[deployment("web", status="running")],
@@ -194,7 +201,7 @@ def test_render_report_links_names_to_webui() -> None:
     """Verify node and job names are rendered as links to the web UI."""
     # Given a report with one node and one job
     report = build_report(
-        nodes=[node_stub("srv1")], jobs=[job_stub("web")], allocs=[], config=_CONFIG
+        nodes=[node_stub("srv1")], jobs=[job_stub("web")], allocs=[], config=nomad_config()
     )
     console = capture_output(width=120)
 
@@ -212,7 +219,7 @@ def test_render_report_shows_volumes_panel() -> None:
     # Given a report with one volume registered on two nodes
     vols = [host_volume_stub("data", node_id="n1"), host_volume_stub("data", node_id="n2")]
     nodes = [node_stub("n1"), node_stub("n2")]
-    report = build_report(nodes=nodes, jobs=[], allocs=[], config=_CONFIG, volumes=vols)
+    report = build_report(nodes=nodes, jobs=[], allocs=[], config=nomad_config(), volumes=vols)
     console = capture_output()
 
     # When rendering it
@@ -232,7 +239,7 @@ def test_render_hosts_shows_banner_and_per_host_jobs() -> None:
     nodes = [node_stub("alpha", address="10.0.0.11"), node_stub("beta", address="10.0.0.12")]
     jobs = [job_stub("web")]
     allocs = [alloc_stub("w1", node_id="alpha", task_group="frontend", create_time=1_000_000_000)]
-    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=nomad_config())
     panels = build_host_report(nodes=nodes, jobs=jobs, allocs=allocs, servers=[])
     console = capture_output()
 
@@ -258,7 +265,7 @@ def test_render_hosts_shows_placeholder_for_empty_host() -> None:
     """Verify a host with no allocs still renders with a jobs placeholder."""
     # Given a node with nothing placed on it
     nodes = [node_stub("alpha")]
-    report = build_report(nodes=nodes, jobs=[], allocs=[], config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=[], allocs=[], config=nomad_config())
     panels = build_host_report(nodes=nodes, jobs=[], allocs=[], servers=[])
     console = capture_output()
 
@@ -277,7 +284,7 @@ def test_render_hosts_shows_server_only_host() -> None:
     # Given a client node and a server member with no client agent
     nodes = [node_stub("alpha")]
     members = [agent_member("ctl", addr="10.0.0.5")]
-    report = build_report(nodes=nodes, jobs=[], allocs=[], config=_CONFIG, members=members)
+    report = build_report(nodes=nodes, jobs=[], allocs=[], config=nomad_config(), members=members)
     panels = build_host_report(nodes=nodes, jobs=[], allocs=[], servers=report.servers)
     console = capture_output()
 
@@ -299,7 +306,7 @@ def test_render_hosts_shows_activity_panel_when_present() -> None:
         nodes=nodes,
         jobs=[],
         allocs=[],
-        config=_CONFIG,
+        config=nomad_config(),
         deployments=[deployment("web", status="running")],
         evals=[eval_stub("api", status="blocked")],
     )
@@ -323,7 +330,7 @@ def test_render_hosts_lays_out_panels_by_width(width: int, *, side_by_side: bool
     """Verify a wide terminal puts two host panels in one row and a narrow one stacks them."""
     # Given two nodes
     nodes = [node_stub("alpha"), node_stub("beta")]
-    report = build_report(nodes=nodes, jobs=[], allocs=[], config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=[], allocs=[], config=nomad_config())
     panels = build_host_report(nodes=nodes, jobs=[], allocs=[], servers=[])
     console = capture_output(width=width)
 
@@ -335,3 +342,28 @@ def test_render_hosts_lays_out_panels_by_width(width: int, *, side_by_side: bool
     assert "alpha" in text
     assert "beta" in text
     assert any("alpha" in line and "beta" in line for line in text.splitlines()) is side_by_side
+
+
+@pytest.mark.parametrize("hosts_view", [False, True], ids=["dashboard", "hosts"])
+def test_render_shows_markup_in_names_literally(*, hosts_view: bool) -> None:
+    """Verify node and job names that look like Rich markup print as written."""
+    # Given a node and a job whose names contain markup
+    nodes = [node_stub("[red]node")]
+    jobs = [job_stub("[red]job")]
+    allocs = [alloc_stub("a1", job_id="[red]job", node_id="[red]node")]
+    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=nomad_config())
+    console = capture_output()
+
+    # When rendering the dashboard or the host view
+    if hosts_view:
+        render_hosts(
+            report=report,
+            host_panels=build_host_report(nodes=nodes, jobs=jobs, allocs=allocs, servers=[]),
+        )
+    else:
+        render_report(report)
+
+    # Then both names show with their brackets
+    text = console.export_text()
+    assert "[red]node" in text
+    assert "[red]job" in text

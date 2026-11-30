@@ -16,7 +16,8 @@ from nd.ui.duration import fmt_uptime
 from nd.ui.links import WebUi
 from nd.ui.panels import status_table as _table
 from nd.ui.panels import titled_panel
-from nd.ui.styles import status_cell, status_style
+from nd.ui.styles import STATUS_DOT, status_cell, status_style
+from nd.ui.text import untrusted_markup
 
 if TYPE_CHECKING:
     from rich.console import RenderableType
@@ -33,7 +34,7 @@ _HEALTH_STYLE: dict[Health, str] = {
 def render_report(report: StatusReport) -> None:
     """Print the status report as a banner followed by the cluster panels."""
     console = pp.console()
-    console.print(_banner(report))
+    console.print(banner(report))
     console.print(_nodes_panel(report))
     console.print(_jobs_panel(report))
     console.print(_volumes_panel(report))
@@ -49,7 +50,7 @@ def render_hosts(report: StatusReport, host_panels: list[HostPanel]) -> None:
     the Activity panel still trails when there is in-progress work.
     """
     console = pp.console()
-    console.print(_banner(report))
+    console.print(banner(report))
     if host_panels:
         now_s = time.time()
         web = WebUi(report.ui_url)
@@ -61,13 +62,14 @@ def render_hosts(report: StatusReport, host_panels: list[HostPanel]) -> None:
         console.print(_activity_panel(report))
 
 
-def _host_styles(host: HostPanel) -> tuple[str, str]:
+def host_styles(host: HostPanel | NodeRow) -> tuple[str, str]:
     """Return the (glyph, border) styles for a host, reserving color for problems.
 
-    A healthy host keeps the calm cyan border shared with the other panels and a green
-    status dot; a draining/ineligible or unreachable host, or a failed server agent,
-    escalates both to yellow or red. A server-only host has no client eligibility, so only
-    its agent health counts.
+    Accepts a `HostPanel` from the ``--hosts`` view or a `NodeRow` from the usage view,
+    so both views color a host the same way. A healthy host keeps the calm cyan border
+    shared with the other panels and a green status dot; a draining/ineligible or
+    unreachable host, or a failed server agent, escalates both to yellow or red. A
+    server-only host has no client eligibility, so only its agent health counts.
     """
     if host.status in {"down", "disconnected"} or not host.role_healthy:
         return "red", "red"
@@ -80,8 +82,12 @@ def _host_styles(host: HostPanel) -> tuple[str, str]:
 
 def _host_panel(host: HostPanel, web: WebUi, now_s: float) -> Panel:
     """Build one host's panel: a linked title over the jobs running on that host."""
-    glyph_style, border_style = _host_styles(host)
-    name = web.node(node_id=host.link_id, label=host.name) if host.link_id else host.name
+    glyph_style, border_style = host_styles(host)
+    name = (
+        web.node(node_id=host.link_id, label=host.name)
+        if host.link_id
+        else untrusted_markup(host.name)
+    )
     role = "" if host.role == "client" else f" · {_role_cell(host)}"
     eligibility = (
         "" if host.link_id is None else (" · eligible" if host.eligible else " · ineligible")
@@ -90,7 +96,7 @@ def _host_panel(host: HostPanel, web: WebUi, now_s: float) -> Panel:
     # half-width panel truncates version and eligibility first; those two are recoverable
     # from the dot and border colors, while the address appears nowhere else in this view.
     title = (
-        f"[{glyph_style}]●[/] {name} · [dim]{host.address}[/]{role}"
+        f"[{glyph_style}]{STATUS_DOT}[/] {name} · [dim]{host.address}[/]{role}"
         f" · {host.status}{eligibility} · {host.version}"
     )
 
@@ -184,7 +190,7 @@ def _allocs_value(report: StatusReport) -> str:
     )
 
 
-def _banner(report: StatusReport) -> Panel:
+def banner(report: StatusReport) -> Panel:
     """Build the top summary banner as an aligned two-column key/value grid."""
     style = _HEALTH_STYLE[report.health]
 
@@ -192,7 +198,7 @@ def _banner(report: StatusReport) -> Panel:
     # table column headers below so the banner and panels read as one type system.
     left: list[tuple[str, str]] = [
         ("SERVERS", _fraction(report.servers_alive, report.servers_total, suffix="alive")),
-        ("LEADER", report.leader_name or "[red]none[/]"),
+        ("LEADER", untrusted_markup(report.leader_name) if report.leader_name else "[red]none[/]"),
         ("NODES", _fraction(report.nodes_ready, report.nodes_total, suffix="ready")),
         ("VOLUMES", str(report.volumes_total)),
     ]
@@ -215,7 +221,7 @@ def _banner(report: StatusReport) -> Panel:
         grid.add_row(l_label, l_value, "│", r_label, r_value)
 
     # The verdict lives in the title, right after the host, so the body is pure data.
-    verdict = f"[{style}]●[/] [bold {style}]{report.health.value}[/]"
+    verdict = f"[{style}]{STATUS_DOT}[/] [bold {style}]{report.health.value}[/]"
     title = f"{_banner_title(report)}  ·  {verdict}"
     return Panel(grid, title=title, title_align="left", border_style=style, expand=False)
 
@@ -228,7 +234,11 @@ def _nodes_panel(report: StatusReport) -> Panel:
     web = WebUi(report.ui_url)
     table = _table("NAME", "ADDRESS", "ROLE", "ALLOCS", "STATUS", "ELIGIBLE", "VERSION")
     for row in rows:
-        name = web.node(node_id=row.link_id, label=row.name) if row.link_id else row.name
+        name = (
+            web.node(node_id=row.link_id, label=row.name)
+            if row.link_id
+            else untrusted_markup(row.name)
+        )
         eligible = (
             "[green]✓[/]" if row.eligible else ("[dim]-[/]" if row.link_id is None else "[red]✗[/]")
         )
@@ -263,7 +273,7 @@ def _jobs_panel(report: StatusReport) -> Panel:
             job.type,
             status_cell(status),
             fmt_uptime(job.submit_time, now_s),
-            ", ".join(nodes) if nodes else "[dim]-[/]",
+            untrusted_markup(", ".join(nodes)) if nodes else "[dim]-[/]",
         )
     return titled_panel(table, "Jobs", expand=True)
 
@@ -279,8 +289,8 @@ def _volumes_panel(report: StatusReport) -> Panel:
         return titled_panel("[dim]No host volumes[/]", "Volumes", expand=True)
     table = _table("NAME", "NODES", "STATE")
     for row in report.volume_rows:
-        nodes_text = ", ".join(row.nodes) if row.nodes else "[dim]-[/]"
-        table.add_row(row.name, nodes_text, status_cell(row.state))
+        nodes_text = untrusted_markup(", ".join(row.nodes)) if row.nodes else "[dim]-[/]"
+        table.add_row(untrusted_markup(row.name), nodes_text, status_cell(row.state))
     return titled_panel(table, "Volumes", expand=True)
 
 
@@ -290,14 +300,18 @@ def _activity_panel(report: StatusReport) -> Panel:
     if report.deployments_active:
         table = _table("JOB", "VERSION", "STATUS")
         for dep in report.deployments_active:
-            table.add_row(dep.job_id, str(dep.job_version), status_cell(dep.status))
+            table.add_row(
+                untrusted_markup(dep.job_id), str(dep.job_version), status_cell(dep.status)
+            )
         sections.append("[bold]Deployments[/]")
         sections.append(table)
     if report.evals_problem:
         table = _table("JOB", "STATUS", "QUEUED", "TRIGGER")
         for ev in report.evals_problem:
             queued = sum(ev.queued_allocations.values())
-            table.add_row(ev.job_id, status_cell(ev.status), str(queued), ev.triggered_by)
+            table.add_row(
+                untrusted_markup(ev.job_id), status_cell(ev.status), str(queued), ev.triggered_by
+            )
         sections.append("[bold]Evaluations[/]")
         sections.append(table)
     return titled_panel(Group(*sections), "Activity", border_style="yellow", expand=True)

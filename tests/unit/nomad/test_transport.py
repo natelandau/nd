@@ -125,7 +125,7 @@ def test_transport_failure_maps_to_connection_error(
 
 
 def test_paginate_follows_next_token(httpx2_mock: respx.Router):
-    """Verify paginate yields each page until the next-token header is absent."""
+    """Verify paginate yields each page until the next-token header is absent, keeping params."""
     # Given an endpoint whose first page carries a next-token header
     route = httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/nodes").mock(
         side_effect=[
@@ -137,16 +137,19 @@ def test_paginate_follows_next_token(httpx2_mock: respx.Router):
 
     # When iterating all pages
     async def run() -> list[list[int]]:
-        pages = [resp.json() async for resp in transport.paginate("/nodes")]
+        pages = [
+            resp.json() async for resp in transport.paginate("/nodes", params={"resources": "true"})
+        ]
         await transport.aclose()
         return pages
 
     pages = asyncio.run(run())
 
-    # Then both pages are yielded and the second call passed the next_token
+    # Then both pages are yielded and the second call passed the next_token and the params
     assert pages == [[1], [2]]
     assert route.call_count == 2
     assert route.calls.last.request.url.params["next_token"] == "t2"  # noqa: S105
+    assert route.calls.last.request.url.params["resources"] == "true"
 
 
 @pytest.mark.parametrize(

@@ -22,11 +22,9 @@ from tests.builders import (
     host_volume_stub,
     job_stub,
     node_stub,
+    nomad_config,
     task_state,
 )
-from tests.helpers import NOMAD_TEST_ADDR
-
-_CONFIG = NomadConfig(address=NOMAD_TEST_ADDR, region="global", namespace="default")
 
 
 @pytest.mark.parametrize(
@@ -191,7 +189,7 @@ def test_build_report_all_healthy() -> None:
     allocs = [alloc_stub("a1"), alloc_stub("a2", client_status="complete")]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=nomad_config())
 
     # Then it is healthy with full counts and lists
     assert report.health is Health.HEALTHY
@@ -214,7 +212,7 @@ def test_build_report_counts_active_allocs_per_node() -> None:
     ]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=[], allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=[], allocs=allocs, config=nomad_config())
 
     # Then only active (running + pending) allocs are counted, keyed by node id
     assert report.node_alloc_counts == {"srv1": 2, "srv2": 1}
@@ -236,7 +234,7 @@ def test_build_report_maps_jobs_to_node_names() -> None:
     ]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=[], allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=[], allocs=allocs, config=nomad_config())
 
     # Then job nodes are resolved to names, de-duplicated and sorted; terminal allocs excluded
     assert report.job_nodes == {"web": ["alpha", "zeta"], "api": ["alpha"]}
@@ -258,7 +256,7 @@ def test_build_report_degrades_job_with_unreplaced_failed_alloc() -> None:
     ]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=nomad_config())
 
     # Then the unreplaced failure degrades diun and drops it from the running count
     assert report.job_statuses["diun"] == "degraded"
@@ -291,7 +289,7 @@ def test_build_report_ignores_recovered_failed_alloc(corpse: AllocListStub) -> N
     allocs = [corpse, alloc_stub("w-new", node_id="srv1", client_status="running")]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=jobs, allocs=allocs, config=nomad_config())
 
     # Then the corpse is ignored: the job stays running and the banner raises no false alarm
     assert report.job_statuses["web"] == "running"
@@ -336,7 +334,7 @@ def test_build_report_sorts_everything_alphabetically() -> None:
     ]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=jobs, allocs=[], config=_CONFIG, members=members)
+    report = build_report(nodes=nodes, jobs=jobs, allocs=[], config=nomad_config(), members=members)
 
     # Then each list is alphabetical by name
     assert [n.name for n in report.nodes] == ["alpha", "mid", "zeta"]
@@ -355,7 +353,7 @@ def test_build_report_resolves_servers_and_leader() -> None:
 
     # When building the report with the leader's RPC address
     report = build_report(
-        nodes=[], jobs=[], allocs=[], config=_CONFIG, members=members, leader="10.0.0.2:4647"
+        nodes=[], jobs=[], allocs=[], config=nomad_config(), members=members, leader="10.0.0.2:4647"
     )
 
     # Then the servers are counted and the leader is named (region suffix stripped)
@@ -377,7 +375,12 @@ def test_build_report_matches_leader_by_rpc_tag_when_serf_addr_differs() -> None
 
     # When the leader endpoint reports the RPC address
     report = build_report(
-        nodes=[], jobs=[], allocs=[], config=_CONFIG, members=[member], leader="10.0.0.1:4647"
+        nodes=[],
+        jobs=[],
+        allocs=[],
+        config=nomad_config(),
+        members=[member],
+        leader="10.0.0.1:4647",
     )
 
     # Then the leader is identified and the cluster is healthy (not a false CRITICAL)
@@ -408,7 +411,7 @@ def test_build_report_health_verdict(
 ) -> None:
     """Verify a down node is critical, and a draining node or lost alloc degrades the cluster."""
     # When building the report
-    report = build_report(nodes=nodes, jobs=[], allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=nodes, jobs=[], allocs=allocs, config=nomad_config())
 
     # Then the verdict matches the worst problem present
     assert report.health is expected
@@ -420,7 +423,9 @@ def test_build_report_critical_when_no_leader() -> None:
     members = [agent_member("mf1.global", addr="10.0.0.1")]
 
     # When building the report with an empty leader
-    report = build_report(nodes=[], jobs=[], allocs=[], config=_CONFIG, members=members, leader="")
+    report = build_report(
+        nodes=[], jobs=[], allocs=[], config=nomad_config(), members=members, leader=""
+    )
 
     # Then the cluster is critical
     assert report.leader_name is None
@@ -446,7 +451,7 @@ def test_build_report_server_not_alive(
 
     # When building the report
     report = build_report(
-        nodes=[], jobs=[], allocs=[], config=_CONFIG, members=members, leader="10.0.0.1:4647"
+        nodes=[], jobs=[], allocs=[], config=nomad_config(), members=members, leader="10.0.0.1:4647"
     )
 
     # Then only current servers are listed, and the health verdict follows
@@ -472,7 +477,7 @@ def test_build_report_flags_active_deployments_and_problem_evals() -> None:
         nodes=[],
         jobs=[],
         allocs=[],
-        config=_CONFIG,
+        config=nomad_config(),
         members=members,
         leader="10.0.0.1:4647",
         deployments=deployments,
@@ -491,7 +496,7 @@ def test_build_report_degraded_on_dead_job() -> None:
     jobs = [job_stub("web"), job_stub("batch", status="dead")]
 
     # When building the report
-    report = build_report(nodes=[], jobs=jobs, allocs=[], config=_CONFIG)
+    report = build_report(nodes=[], jobs=jobs, allocs=[], config=nomad_config())
 
     # Then every job is listed and the verdict is degraded
     assert [j.name for j in report.jobs] == ["batch", "web"]
@@ -510,7 +515,7 @@ def test_build_report_degraded_on_failed_alloc() -> None:
     ]
 
     # When building the report
-    report = build_report(nodes=[], jobs=[], allocs=allocs, config=_CONFIG)
+    report = build_report(nodes=[], jobs=[], allocs=allocs, config=nomad_config())
 
     # Then failure counts are tracked and the cluster is degraded
     assert report.allocs_failed == 1
@@ -538,7 +543,7 @@ def test_build_report_aggregates_volumes_by_name(
     nodes = [node_stub("n1"), node_stub("n2")]
 
     # When building the report
-    report = build_report(nodes=nodes, jobs=[], allocs=[], config=_CONFIG, volumes=vols)
+    report = build_report(nodes=nodes, jobs=[], allocs=[], config=nomad_config(), volumes=vols)
 
     # Then volumes_total counts distinct volume names, not registrations
     assert report.volumes_total == 1

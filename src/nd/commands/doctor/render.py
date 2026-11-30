@@ -79,7 +79,7 @@ def _subject(finding: Finding, ui: WebUi) -> str:
     """Name what the finding is about: the linked job, plus its group or task when that differs."""
     if not finding.job_id or not finding.job_name:
         return escape(finding.target.split(":", maxsplit=1)[-1])
-    name = ui.job(finding.job_id, escape(finding.job_name))
+    name = ui.job(finding.job_id, finding.job_name)
     # Job names can hold slashes (periodic and dispatched children), so strip the name
     # before splitting off the innermost group or task.
     below_job = finding.target.removeprefix(finding.job_name).removeprefix("/")

@@ -32,6 +32,7 @@ Async `NomadClient` facade -> per-resource namespaces (`client.jobs`, `client.no
 - New errors subclass `NomadError` (`errors.py`). `main()` turns any `NomadError` into a clean non-zero exit, so let them propagate instead of catching to print and exit.
 - `NomadConfig.resolve()` precedence: `cli_overrides` > `NOMAD_*` env vars > `[nomad]` in `$XDG_CONFIG_HOME/nd/config.toml` > defaults. A future connection flag passes its value through `cli_overrides` (`NomadConfigOverrides`; None means unset). An autouse fixture in `tests/conftest.py` clears `NOMAD_*` and points `XDG_CONFIG_HOME` at a temp dir for every test.
 - Tunable shared values (timeouts, poll intervals, `JOB_FILE_GLOBS`) go in `src/nd/constants.py`.
+- `/v1/client/...` requests (Nomad forwards them to the node): pass `request_timeout=CLIENT_STATS_TIMEOUT_SECONDS`, as `allocations.stats` and `nodes.host_stats` do, so an unreachable node cannot stall the command.
 
 ### Job and volume files
 
@@ -47,7 +48,7 @@ Discovered from directories in `$XDG_CONFIG_HOME/nd/config.toml`. Both kinds sha
 - Layout, so every command reads as one product (see `commands/status/render.py`, `commands/doctor/render.py`):
     - One `titled_panel` per kind of item, holding a `status_table`. Uppercase column headers named for the data (`IMAGE`, `SERVICE`, `FIX`), not generic (`DETAIL`).
     - One line per item at 80 columns, with no wrapping and no `…` truncation. Shorten values (drop a registry host, a repeated job name) before adding a column. Pass `status_table(..., overflow="fold")` so a rare long value wraps instead of truncating.
-    - Link the visible text: jobs and nodes with `WebUi.job`/`WebUi.node`, local files with `links.file_link`. No separate "UI" label.
+    - Link the visible text: jobs and nodes with `WebUi.job`/`WebUi.node` (pass the plain label; they escape it and encode the ID, so do not pre-escape), local files with `links.file_link`. No separate "UI" label. Other cluster-supplied text goes through `text.untrusted_markup`.
     - Glyphs and status colors from `ui/styles.py`.
 - `nclutils` API reference: the `natelandau-nclutils:nclutils` skill. Never patch `nclutils`; ask the user for a change to it.
 
@@ -62,7 +63,7 @@ Match the existing commands: optional `NAME` substring argument and `--dry-run /
 - `commands/_common.py`: `command_app`, `VerboseOption`, `ForceOption`, `dry_run_option`, `configure_verbosity`, `record_step`, `run_alloc_action`, `list_volumes_or_empty` (host volumes; empty when the endpoint fails).
 - `commands/_orchestration.py`: `Outcome`/`Severity` for multi-target results, `run_outcome_rows` (live rows, report, exit code), `request_all` (`--detach` fan-out), `confirm_jobs`.
 - `commands/_lifecycle.py`: `watch_deploy`, `stop_and_wait`, `poll_until` (deadline poll loop), `task_lifecycle`.
-- `ui/`: styles, panels, prompts (`confirm`, `select_one`, `select_many`), durations, `text.plural`, `text.short_id`, `text.untrusted_markup` and `text.strip_terminal_controls` (required for task logs, events, and other workload text), `live_panel.run_rows` (concurrent per-target rows), `links.WebUi` and `links.file_link` (clickable job, node, and file names).
+- `ui/`: styles (`meter`, `usage_style`, `STATUS_DOT`), `units.fmt_bytes`/`units.fmt_mhz`, panels, prompts (`confirm`, `select_one`, `select_many`), durations, `text.plural`, `text.short_id`, `text.untrusted_markup` and `text.strip_terminal_controls` (required for task logs, events, and other workload text), `live_panel.run_rows` (concurrent per-target rows), `links.WebUi` and `links.file_link` (clickable job, node, and file names).
 - `targets/`: `select_targets` (substring match, multi-select, exits on no match), `job_file_label`; `alloc_target.py`: `resolve_alloc_task` (one job/alloc/task), `resolve_allocation` (job/alloc only, no task prompt), `resolve_task_in_every_alloc` (one task in every running alloc). Each returns None when there is nothing to act on or the user cancels (exit 0), and raises `SelectionError` or `PromptUnavailableError`, which `main()` turns into exit 1.
 - `nodes.py`: `node_names_by_id`, `node_label` (name, or short ID when unknown).
 

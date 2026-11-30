@@ -5,6 +5,7 @@ from __future__ import annotations
 import msgspec
 
 from nd.nomad.models import NomadModel
+from nd.nomad.models.stats import NodeResources  # noqa: TC001  msgspec resolves field types at runtime
 
 
 class _NodeCommon(NomadModel, frozen=True, kw_only=True):
@@ -35,6 +36,9 @@ class NodeListStub(_NodeCommon, frozen=True, kw_only=True):
 
     address: str = ""
     version: str
+    # Present only when listed with ``resources=true``.
+    node_resources: NodeResources | None = None
+    reserved_resources: NodeResources | None = None
 
 
 class Node(_NodeCommon, frozen=True, kw_only=True):

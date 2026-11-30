@@ -10,6 +10,9 @@ from __future__ import annotations
 # Used when the corresponding env var / config value is not set.
 DEFAULT_NOMAD_ADDRESS = "http://127.0.0.1:4646"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
+# Nomad forwards a client stats request to the node, so a half-open node would otherwise
+# hold the caller for the full request timeout.
+CLIENT_STATS_TIMEOUT_SECONDS = 5.0
 
 # --- Job stop / drain watching ---------------------------------------------------------
 # Allocation client statuses that mean the alloc has fully stopped, including any
@@ -91,3 +94,11 @@ DOCTOR_COMPILE_CONCURRENCY = 8
 # them from the same values set on purpose.
 NOMAD_DEFAULT_CPU_MHZ = 100
 NOMAD_DEFAULT_MEMORY_MB = 300
+
+# --- Usage view ------------------------------------------------------------------------
+USAGE_WATCH_INTERVAL_SECONDS = 3.0
+# Share of a limit in use at which a meter turns yellow, then red.
+USAGE_WARN_FRACTION = 0.80
+USAGE_CRITICAL_FRACTION = 0.95
+# Most stats requests in flight at once.
+USAGE_STATS_CONCURRENCY = 16
