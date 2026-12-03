@@ -223,7 +223,9 @@ class AllocationsResource(BaseResource):
             task: Name of the task whose log to follow.
             stream: Which log to follow.
             origin: Whether ``offset`` counts from the start or the end of the log.
-            offset: How many bytes from ``origin`` to start at.
+            offset: How many bytes from ``origin`` to start at. Nomad reads ``origin="end"``
+                with 0 as the start of the log and replays all of it, so pass at least 1 to
+                follow from the end.
 
         Returns:
             AbstractAsyncContextManager[AsyncIterator[bytes]]: Yields the chunk iterator.

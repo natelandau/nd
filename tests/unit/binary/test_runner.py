@@ -116,7 +116,7 @@ def test_validate_all_raises_first_failure_in_path_order(monkeypatch, nomad) -> 
 
 def test_plan_returns_exit_code(monkeypatch, nomad) -> None:
     """Verify plan returns the binary's exit code and invokes `nomad job plan <file>`."""
-    # Given a captured run_command that reports changes (exit 1)
+    # Given a captured run_command that reports allocation changes (exit 1)
     recorded_argv: list[list[str]] = []
     recorded_kwargs: list[dict] = []
 
@@ -136,6 +136,18 @@ def test_plan_returns_exit_code(monkeypatch, nomad) -> None:
     assert recorded_kwargs[0]["check"] is False
     assert recorded_kwargs[0]["stream"] is True
     assert recorded_kwargs[0]["env"]["NOMAD_ADDR"] == NOMAD_TEST_ADDR
+
+
+def test_plan_error_exit_code_raises(monkeypatch, nomad) -> None:
+    """Verify an exit code that means Nomad could not plan raises instead of passing."""
+    # Given a plan that exits 255, as with a refused token
+    monkeypatch.setattr(
+        runner_mod, "run_command", lambda *_args, **_kwargs: _FakeResult(returncode=255)
+    )
+
+    # When / Then planning raises with the exit code
+    with pytest.raises(NomadBinaryError, match="255"):
+        nomad.plan(Path("/home/user/web.hcl"))
 
 
 @pytest.mark.parametrize("method", ["validate", "compile_to_json", "plan"])

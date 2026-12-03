@@ -70,10 +70,10 @@ async def _run(*, job_arg: str | None, dry_run: bool) -> int:
 
 
 def _plan_all(targets: list[JobCandidate]) -> int:
-    """Validate then plan each unique file, surfacing `nomad job plan` verbatim.
+    """Validate then plan each file, surfacing `nomad job plan` verbatim.
 
-    Returns 0 when every plan ran (including "changes present"); 1 if any file
-    failed validation or the binary could not run.
+    Returns 0 when Nomad planned every file, whether or not allocations change; 1 if any
+    file failed validation or planning, or the binary could not run.
     """
     # Resolve config so the binary targets the same cluster as nd (including
     # settings only in the config file), not just whatever NOMAD_* env vars are ambient.
@@ -85,8 +85,8 @@ def _plan_all(targets: list[JobCandidate]) -> int:
         return 1
 
     failures = 0
-    # dict.fromkeys dedups while preserving order, so a multi-job file is planned once.
-    for path in dict.fromkeys(c.file.path for c in targets):
+    for target in targets:
+        path = target.file.path
         pp.header(f"plan: {path.name}")
         try:
             nomad.validate(path)
