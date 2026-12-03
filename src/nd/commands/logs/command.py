@@ -144,7 +144,9 @@ async def _export(
     ]
     # Written once, at the end; a blocking write of one local file is not worth a thread
     export_path.write_text("".join(texts), encoding="utf-8")  # noqa: ASYNC240
-    pp.success(f"Wrote logs to {file_link(export_path, untrusted_markup(str(export_path)))}")
+    pp.success(
+        f"Wrote logs to {file_link(export_path, untrusted_markup(str(export_path)))}", markup=True
+    )
 
 
 async def run_single(

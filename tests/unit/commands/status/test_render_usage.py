@@ -2,7 +2,7 @@
 
 import pytest
 
-from nd.commands.status.render_usage import render_usage, usage_view
+from nd.commands.status.render_usage import render_usage
 from nd.commands.status.report import StatusReport, build_report
 from nd.commands.status.usage import HostUsage, TaskUsage
 from tests.builders import alloc_stub, job_stub, node_row, node_stub, nomad_config
@@ -116,19 +116,6 @@ def test_render_usage_shows_server_only_and_idle_hosts() -> None:
     text = console.export_text()
     assert "No running tasks" in text
     assert "Server only, runs no jobs" in text
-
-
-def test_render_usage_shows_footer_above_hosts() -> None:
-    """Verify the footer renders above the host panels, where a short terminal still shows it."""
-    # Given a view with a footer
-    console = capture_output(width=80)
-
-    # When printing it
-    console.print(usage_view(_report(), [_host("nas01")], footer="refresh failed"))
-
-    # Then the footer shows before the first host
-    text = console.export_text()
-    assert text.index("refresh failed") < text.index("nas01")
 
 
 def test_render_usage_full_host_figures_fit_80_columns() -> None:

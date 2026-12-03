@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 from nclutils import pp
 from nclutils.pp import Verbosity
-from rich.live import Live
 
 from nd.commands._common import (
     StepLike,
@@ -30,6 +29,7 @@ from nd.constants import USAGE_WATCH_INTERVAL_SECONDS
 from nd.nomad import NomadClient, NomadConfig
 from nd.nomad.errors import NomadError, StatsPermissionError
 from nd.ui.json_output import print_json
+from nd.ui.scrolling_live import ScrollingLive
 from nd.ui.text import plural, untrusted_markup
 
 if TYPE_CHECKING:
@@ -73,7 +73,9 @@ def status(
     watch: Annotated[  # noqa: FBT002
         bool,
         typer.Option(
-            "--watch", help="With --usage, refresh the view every few seconds until Ctrl-C."
+            "--watch",
+            help="With --usage, refresh a full-screen, scrollable view every few seconds "
+            "until Ctrl-C.",
         ),
     ] = False,
 ) -> None:
@@ -280,33 +282,36 @@ async def _collect_usage(*, verbose: int) -> tuple[StatusReport, list[HostUsage]
 
 
 async def _watch_usage(*, verbose: int) -> None:
-    """Redraw the usage view every few seconds until interrupted.
+    """Redraw the usage view full screen every few seconds until interrupted.
 
-    One client serves every refresh, so connections stay open between frames. Only the
-    first refresh shows the ``-v`` request tree, so the view does not scroll. A refresh
-    that fails keeps the last good frame on screen with a retry footer. A failure before
-    the first frame, or a permission error, ends the watch.
+    One client serves every refresh, so connections stay open between frames. The first
+    fetch runs before the view opens, so its ``-v`` request tree stays in the scrollback.
+    A refresh that fails keeps the last good frame on screen with a notice. A failure of
+    the first fetch, or a permission error, ends the watch.
     """
     config = _resolve_config()
-    last: tuple[StatusReport, list[HostUsage]] | None = None
-    footer: str | None = None
     async with NomadClient(config) as client:
-        with Live(console=pp.console(), auto_refresh=False) as live:
+        with _query_step(verbose) as step:
+            report, hosts = await _usage_frame(client, config=config, step=step, verbose=verbose)
+        with ScrollingLive(
+            usage_view(report, hosts), console=pp.console(), full_screen=True
+        ) as live:
             while True:
-                step_cm = _query_step(verbose) if last is None else contextlib.nullcontext(None)
+                await asyncio.sleep(USAGE_WATCH_INTERVAL_SECONDS)
                 try:
-                    with step_cm as step:
-                        last = await _usage_frame(client, config=config, step=step, verbose=verbose)
-                    footer = None
+                    report, hosts = await _usage_frame(
+                        client, config=config, step=None, verbose=verbose
+                    )
                 except StatsPermissionError:
                     # Caught before NomadError: a refused token stays refused, so retrying is futile
                     raise
                 except NomadError as exc:
-                    if last is None:
-                        raise
-                    footer = f"[yellow]Refresh failed: {untrusted_markup(str(exc))}. Retrying.[/]"
-                live.update(usage_view(*last, footer=footer), refresh=True)
-                await asyncio.sleep(USAGE_WATCH_INTERVAL_SECONDS)
+                    live.update(
+                        usage_view(report, hosts),
+                        notice=f"[yellow]Last refresh failed: {untrusted_markup(str(exc))}[/]",
+                    )
+                else:
+                    live.update(usage_view(report, hosts))
 
 
 async def _collect(*, verbose: int, hosts: bool = False) -> tuple[StatusReport, list[HostPanel]]:

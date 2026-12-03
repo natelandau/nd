@@ -14,24 +14,27 @@ from typing import TYPE_CHECKING, Protocol
 
 from nclutils import pp
 from rich import box
-from rich.live import Live
 from rich.spinner import Spinner
 from rich.table import Table
 
 from nd.ui.duration import fmt_elapsed
 from nd.ui.panels import titled_panel
+from nd.ui.scrolling_live import ScrollingLive
 from nd.ui.styles import OUTCOME_GLYPH
+from nd.ui.text import untrusted_markup
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
-    from rich.console import Console
+    from rich.console import Console, ConsoleOptions, RenderResult
     from rich.panel import Panel
 
 
 @dataclass(frozen=True)
 class LiveChild:
-    """One indented detail row beneath a ``LiveRow``, as plain display cells.
+    """One indented detail row beneath a ``LiveRow``.
+
+    ``cells`` are Rich markup, so escape cluster text with `untrusted_markup`.
 
     ``depth`` sets the indent level (1 is directly under the parent row), so a
     caller can render a small tree of detail rows.
@@ -43,7 +46,10 @@ class LiveChild:
 
 @dataclass
 class LiveRow:
-    """Mutable per-worker state backing one row of a live panel."""
+    """Mutable per-worker state backing one row of a live panel.
+
+    ``label`` is plain text, which the panel escapes. ``phase`` is Rich markup.
+    """
 
     label: str
     phase: str
@@ -51,13 +57,18 @@ class LiveRow:
     glyph: str | None = None
     ended_at: float | None = None
     children: list[LiveChild] = field(default_factory=list)
+    # Kept on the row so the animation continues when the panel is rebuilt
+    spinner: Spinner = field(default_factory=lambda: Spinner("dots"))
 
 
 class PanelUpdate(Protocol):
     """Callback a worker uses to refresh its row's phase text and child rows."""
 
     def __call__(self, phase: str, children: Sequence[LiveChild] = ()) -> None:
-        """Set the row's phase text and detail rows, then re-render the panel."""
+        """Set the row's phase text and detail rows, which the next frame shows.
+
+        ``phase`` is Rich markup, so escape cluster text with `untrusted_markup`.
+        """
         ...
 
 
@@ -119,11 +130,10 @@ def _build_panel(rows: list[LiveRow], *, title: str, now: float) -> Panel:
     for index, row in enumerate(rows):
         if index:
             table.add_section()  # dim hairline giving each group room to breathe
-        glyph = Spinner("dots") if row.glyph is None else row.glyph
+        glyph = row.spinner if row.glyph is None else row.glyph
         ended = row.ended_at if row.ended_at is not None else now
-        table.add_row(
-            glyph, f"[bold]{row.label}[/]", row.phase, fmt_elapsed(ended - row.started_at)
-        )
+        label = f"[bold]{untrusted_markup(row.label)}[/]"
+        table.add_row(glyph, label, row.phase, fmt_elapsed(ended - row.started_at))
         # A healthy finish lets the detail rows recede; failures stay bright so
         # the tasks remain readable while debugging.
         recede = row.glyph == OUTCOME_GLYPH["ok"]
@@ -135,6 +145,22 @@ def _build_panel(rows: list[LiveRow], *, title: str, now: float) -> Panel:
                 detail = tuple(f"[dim]{cell}[/]" for cell in detail)
             table.add_row("", *detail)
     return titled_panel(table, title)
+
+
+@dataclass(frozen=True)
+class _RunningPanel:
+    """The in-progress panel, built from the rows' current state on every frame.
+
+    Workers only change their row. Redrawing on each change would cost a full render per
+    job per poll, on the event loop the polls share.
+    """
+
+    rows: list[LiveRow]
+    title: str
+    clock: Callable[[], float]
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        yield _build_panel(self.rows, title=self.title, now=self.clock())
 
 
 async def run_live_panel(
@@ -149,9 +175,12 @@ async def run_live_panel(
     """Run ``worker`` for every row concurrently under one live panel.
 
     Each worker receives its row and an ``update(phase, children=())`` callback
-    that refreshes the row's phase text and optional indented detail rows, then
-    re-renders the panel. Workers set their own terminal glyph via ``finish_row``.
+    that sets the row's phase text and optional indented detail rows, which the next
+    frame shows. Workers set their own terminal glyph via ``finish_row``.
     When all workers finish the title swaps to ``final_title(elapsed_seconds)``.
+
+    A panel taller than the terminal goes full screen and scrolls. The last panel, also
+    after Ctrl-C or an error, is printed in full on the normal screen.
 
     Args:
         rows: Per-worker state rows; one per concurrent unit of work.
@@ -167,22 +196,18 @@ async def run_live_panel(
     console = console or pp.console()
     start = clock()
 
-    def panel(title: str) -> Panel:
-        return _build_panel(rows, title=title, now=clock())
-
-    with Live(panel(running_title), console=console, refresh_per_second=12) as live:
+    running_panel = _RunningPanel(rows, title=running_title, clock=clock)
+    with ScrollingLive(running_panel, console=console, animated=True) as live:
 
         async def run_one(row: LiveRow) -> None:
             def update(phase: str, children: Sequence[LiveChild] = ()) -> None:
                 row.phase = phase
                 row.children = list(children)
-                live.update(panel(running_title))
 
             await worker(row, update)
-            live.update(panel(running_title))
 
         await asyncio.gather(*(run_one(row) for row in rows))
-        live.update(panel(final_title(clock() - start)))
+        live.update(_build_panel(rows, title=final_title(clock() - start), now=clock()))
 
 
 async def run_rows[I, O](  # noqa: PLR0913

@@ -14,6 +14,7 @@ from nd.constants import TASK_DEAD_STATE
 from nd.nodes import node_label
 from nd.ui.live_panel import LiveChild
 from nd.ui.styles import accent, muted, status_cell
+from nd.ui.text import untrusted_markup
 
 if TYPE_CHECKING:
     from nd.nomad.models.allocation import AllocListStub
@@ -53,7 +54,11 @@ def alloc_children(
         node = _alloc_node_label(alloc, node_names, ambiguous=node_counts[alloc.node_id] > 1)
         children.append(
             LiveChild(
-                cells=[accent(node), "", status_cell(alloc.client_status, stopping=stopping)],
+                cells=[
+                    accent(untrusted_markup(node)),
+                    "",
+                    status_cell(alloc.client_status, stopping=stopping),
+                ],
                 depth=1,
             )
         )
@@ -91,7 +96,7 @@ def _task_rows(
         ts = alloc.task_states[name]
         role_cell = muted(role) if role else ""
         status = status_cell(_task_status(ts.state, failed=ts.failed), stopping=stopping)
-        rows.append(LiveChild(cells=[name, role_cell, status], depth=2))
+        rows.append(LiveChild(cells=[untrusted_markup(name), role_cell, status], depth=2))
     return rows
 
 

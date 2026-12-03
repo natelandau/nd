@@ -109,26 +109,20 @@ def _host_panel(host: HostUsage, web: WebUi) -> Panel:
     )
 
 
-def usage_view(
-    report: StatusReport, hosts: list[HostUsage], *, footer: str | None = None
-) -> RenderableType:
-    """Build the usage view: the banner, an optional footer, and one panel per host.
+def usage_view(report: StatusReport, hosts: list[HostUsage]) -> RenderableType:
+    """Build the usage view: the banner and one panel per host.
 
     One column, because half of a 120-column terminal cannot hold a task row.
 
     Args:
         report: Cluster snapshot for the banner and web UI links.
         hosts: Host usage in display order.
-        footer: Optional notice under the banner, such as a failed refresh.
 
     Returns:
         RenderableType: The renderable to print or to hand to a live display.
     """
     web = WebUi(report.ui_url)
     parts: list[RenderableType] = [banner(report)]
-    # A live display cuts off what overflows the terminal, so the footer goes above the hosts
-    if footer is not None:
-        parts.append(footer)
     if hosts:
         parts.extend(_host_panel(host, web) for host in hosts)
     else:

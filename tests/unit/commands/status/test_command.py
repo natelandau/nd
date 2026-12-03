@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import signal
 from collections.abc import Callable, Container
 
 import httpx
@@ -22,9 +23,11 @@ from tests.builders import (
     agent_member,
     alloc_stub,
     alloc_usage,
+    allocated,
     host_stats,
     job_stub,
     node_stub,
+    running_task_states,
     to_payload,
 )
 from tests.helpers import GIB, MIB, capture_output
@@ -340,3 +343,55 @@ def test_status_watch_shows_request_tree_on_first_refresh_only(
     # Then only the first refresh opened a progress step
     assert result.exit_code == 0
     assert step.call_count == 1
+
+
+@pytest.mark.usefixtures("mocked_usage")
+@pytest.mark.parametrize("interrupt_during", ["wait", "refresh"])
+def test_status_watch_prints_full_view_on_exit(
+    httpx2_mock: respx.Router,
+    nomad_env: str,
+    mocker: MockerFixture,
+    typer_runner,
+    interrupt_during: str,
+) -> None:
+    """Verify Ctrl-C prints the tasks that were below the visible part of the view."""
+    # Given a running task and a terminal too short for its row
+    httpx2_mock.get(f"{nomad_env}/v1/allocations").respond(
+        json=[
+            to_payload(
+                alloc_stub(
+                    "a1",
+                    node_id="srv1",
+                    allocated_resources=allocated({"web": (500, 512, 0)}),
+                    task_states=running_task_states("web"),
+                )
+            )
+        ]
+    )
+    console = capture_output(width=80, height=10)
+    frames: list[str] = []
+    real_sleep = asyncio.sleep
+
+    async def record_frame(_seconds: float) -> None:
+        frames.append(console.export_text(clear=False))
+        if interrupt_during == "wait":
+            signal.raise_signal(signal.SIGINT)
+        await real_sleep(0)
+
+    def respond_host_stats(_request: httpx.Request) -> httpx.Response:
+        if frames:
+            signal.raise_signal(signal.SIGINT)
+        stats = host_stats(cpu_percents=[10.0], used=GIB, total=4 * GIB)
+        return httpx.Response(200, json=to_payload(stats))
+
+    mocker.patch("nd.commands.status.command.asyncio.sleep", record_frame)
+    httpx2_mock.get(f"{nomad_env}/v1/client/stats").mock(side_effect=respond_host_stats)
+
+    # When watching usage until Ctrl-C
+    result = typer_runner.invoke(status.app, ["--usage", "--watch"])
+
+    # Then the task is hidden while watching and printed on exit
+    assert result.exit_code == 0
+    assert len(frames) == 1
+    assert "256 MiB" not in frames[0]
+    assert "256 MiB" in console.export_text()

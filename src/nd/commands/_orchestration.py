@@ -23,6 +23,7 @@ from nd.ui.duration import summary_title
 from nd.ui.live_panel import run_rows
 from nd.ui.prompts import confirm
 from nd.ui.styles import OUTCOME_GLYPH
+from nd.ui.text import strip_terminal_controls
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -119,17 +120,19 @@ def report_outcomes[O: Outcome](
         explain_failure: Print why a failed outcome failed, right after its error line.
     """
     for outcome in outcomes:
+        name = strip_terminal_controls(outcome.name)
+        detail = strip_terminal_controls(outcome.detail)
         if outcome.severity is Severity.WARN:
-            pp.warning(f"{outcome.name}: {outcome.detail or outcome.label}")
+            pp.warning(f"{name}: {detail or outcome.label}")
         elif outcome.severity is Severity.FAIL:
             pp.error(
-                f"{outcome.name} failed to {fail_verb}",
-                details=[outcome.detail] if outcome.detail else None,
+                f"{name} failed to {fail_verb}",
+                details=[detail] if detail else None,
             )
             if explain_failure is not None:
                 explain_failure(outcome)
         if outcome.warnings:
-            pp.warning(f"{outcome.name}: {outcome.warnings}")
+            pp.warning(f"{name}: {strip_terminal_controls(outcome.warnings)}")
 
 
 async def run_outcome_rows[I, O: Outcome](  # noqa: PLR0913
@@ -203,9 +206,9 @@ async def request_all[I](
 
     async def attempt(item: I) -> tuple[str, str | None]:
         try:
-            return (await request(item), None)
+            return (strip_terminal_controls(await request(item)), None)
         except (NomadBinaryError, NomadError) as exc:
-            return ("", str(exc))
+            return ("", strip_terminal_controls(str(exc)))
 
     results = await asyncio.gather(*(attempt(item) for item in items))
     accepted = [

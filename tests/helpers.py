@@ -58,17 +58,26 @@ def discard_panel_update(phase: str, children: Sequence[LiveChild] = ()) -> None
     """Accept and drop a live-panel row update, for tests that do not inspect the panel."""
 
 
-def capture_output(*, width: int = 100) -> Console:
+def capture_output(*, width: int = 100, height: int | None = None) -> Console:
     """Route all `pp` output, stdout and stderr, to a recording console.
 
     The autouse `isolate_console_output` fixture restores the default emitter after the test.
 
     Args:
         width: Console width in columns.
+        height: Console height in lines, for output that adapts to a short terminal.
 
     Returns:
         Console: The recording console; read it with `export_text()`.
     """
-    console = Console(theme=pp.THEME, record=True, force_terminal=True, width=width)
+    console = Console(
+        theme=pp.THEME,
+        record=True,
+        force_terminal=True,
+        width=width,
+        height=height,
+        # Rich draws no live frames on a dumb terminal, whatever runs the tests
+        _environ={"TERM": "xterm-256color"},
+    )
     pp.set_default(pp.Emitter(console=console, err_console=console))
     return console
