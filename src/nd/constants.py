@@ -43,6 +43,8 @@ JOB_FILE_GLOBS = ["*.hcl", "*.nomad"]
 # Minimum terminal width at which `nd status --hosts` lays its per-host panels into two
 # columns; below this the panels stack in a single column so each stays readable.
 HOSTS_TWO_COLUMN_MIN_WIDTH = 120
+# Lines of each task log stream that the job detail view shows by default.
+STATUS_LOG_LINES = 5
 
 # --- Job run / deploy watching ---------------------------------------------------------
 # How long to wait for a registered job's deployment (or allocations, for batch/system

@@ -8,6 +8,7 @@ from nd.ui.text import short_id
 
 if TYPE_CHECKING:
     from nd.nomad import NomadClient
+    from nd.nomad.models.node import NodeListStub
 
 
 async def node_names_by_id(client: NomadClient) -> dict[str, str]:
@@ -22,7 +23,19 @@ async def node_names_by_id(client: NomadClient) -> dict[str, str]:
     Returns:
         dict[str, str]: Node names keyed by node ID.
     """
-    return {node.id: node.name for node in await client.nodes.list()}
+    return map_node_names(await client.nodes.list())
+
+
+def map_node_names(nodes: list[NodeListStub]) -> dict[str, str]:
+    """Map node IDs to node names for a caller that already listed the nodes.
+
+    Args:
+        nodes: The listed nodes.
+
+    Returns:
+        dict[str, str]: Node names keyed by node ID.
+    """
+    return {node.id: node.name for node in nodes}
 
 
 def node_label(node_names: dict[str, str], node_id: str) -> str:

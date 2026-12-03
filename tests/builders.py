@@ -13,6 +13,7 @@ import msgspec
 
 from nd.commands.doctor.findings import DoctorSnapshot, JobDrift
 from nd.commands.status.report import NodeRow
+from nd.commands.status.usage import TaskUsage
 from nd.nomad.config import NomadConfig
 from nd.nomad.models.agent import AgentMember
 from nd.nomad.models.allocation import (
@@ -40,10 +41,13 @@ from nd.nomad.models.job import (
     VolumeRequestSpec,
 )
 from nd.nomad.models.node import Node, NodeListStub
+from nd.nomad.models.service import ServiceRegistration
 from nd.nomad.models.stats import (
     AllocatedCpu,
     AllocatedMemory,
+    AllocatedPort,
     AllocatedResources,
+    AllocatedShared,
     AllocResourceUsage,
     CpuStats,
     HostCpuStats,
@@ -288,6 +292,7 @@ def alloc_stub(
     modify_index: int = 2,
     job_version: int = 0,
     healthy: bool | None = None,
+    namespace: str = "default",
     task_states: dict[str, TaskState] | None = None,
     allocated_resources: AllocatedResources | None = None,
 ) -> AllocListStub:
@@ -299,6 +304,7 @@ def alloc_stub(
     return AllocListStub(
         id=alloc_id,
         name=name or f"{job_id}.{task_group}[0]",
+        namespace=namespace,
         node_id=node_id,
         job_id=job_id,
         task_group=task_group,
@@ -558,8 +564,14 @@ def host_stats(*, cpu_percents: list[float], used: int, total: int) -> HostStats
     )
 
 
-def allocated(tasks: dict[str, tuple[int, int, int]]) -> AllocatedResources:
+def allocated(
+    tasks: dict[str, tuple[int, int, int]], *, ports: list[AllocatedPort] | None = None
+) -> AllocatedResources:
     """Build an allocation's reservations from each task's MHz, memory MB, and max memory MB.
+
+    Args:
+        tasks: Each task's MHz, memory MB, and max memory MB.
+        ports: Group-level ports to reserve, if any.
 
     Returns:
         AllocatedResources: The reservations.
@@ -571,8 +583,24 @@ def allocated(tasks: dict[str, tuple[int, int, int]]) -> AllocatedResources:
                 memory=AllocatedMemory(memory_mb=memory_mb, memory_max_mb=memory_max_mb),
             )
             for name, (mhz, memory_mb, memory_max_mb) in tasks.items()
-        }
+        },
+        shared=AllocatedShared(ports_raw=ports) if ports is not None else None,
     )
+
+
+def service_registration(
+    name: str = "web",
+    *,
+    address: str = "10.0.0.1",
+    port: int = 8080,
+    tags: list[str] | None = None,
+) -> ServiceRegistration:
+    """Build a service registration.
+
+    Returns:
+        ServiceRegistration: The registration.
+    """
+    return ServiceRegistration(service_name=name, address=address, port=port, tags_raw=tags)
 
 
 def node_resources(*, cpu_mhz: int, memory_mb: int) -> NodeResources:
@@ -605,3 +633,29 @@ def nomad_config() -> NomadConfig:
         NomadConfig: Settings pointing at ``NOMAD_TEST_ADDR``.
     """
     return NomadConfig(address=NOMAD_TEST_ADDR, region="global", namespace="default")
+
+
+def task_usage_row(
+    task: str = "app",
+    *,
+    job: str = "sonarr",
+    cpu_mhz: float | None = 42.0,
+    memory_bytes: int | None = 310 * 2**20,
+    memory_limit_bytes: int | None = 2**30,
+) -> TaskUsage:
+    """Build one task's live usage.
+
+    Returns:
+        TaskUsage: The usage row.
+    """
+    return TaskUsage(
+        job_id=job,
+        namespace="default",
+        job_name=job,
+        alloc_id="abcdef123456",
+        task=task,
+        show_alloc=False,
+        cpu_mhz=cpu_mhz,
+        memory_bytes=memory_bytes,
+        memory_limit_bytes=memory_limit_bytes,
+    )

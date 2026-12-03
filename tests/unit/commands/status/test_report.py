@@ -577,7 +577,7 @@ def test_correlate_nodes_annotates_roles_and_appends_server_only() -> None:
 def test_correlate_nodes_matches_by_name_when_addresses_differ() -> None:
     """Verify a server folds into its client node by host name when addresses differ."""
     # Given a node and its server whose serf addr differs from the node HTTP address
-    nodes = [node_stub("mf1", address="10.0.30.95")]
+    nodes = [node_stub("mf1", address="192.0.2.95")]
     servers = [
         ServerInfo(name="mf1", addr="10.0.0.1", status="alive", version="2.0.3", is_leader=True)
     ]

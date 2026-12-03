@@ -70,6 +70,7 @@ def clear_prompt_line(lines: int = 1) -> None:
 INTERACTIVE_REMEDY = "run in an interactive terminal"
 FORCE_REMEDY = "pass --force"
 NAME_JOB_REMEDY = "name a job explicitly"
+NARROW_JOB_REMEDY = "type more of the job name, or pass --json"
 
 
 async def select_one[T](

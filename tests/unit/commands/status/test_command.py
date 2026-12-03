@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import signal
 from collections.abc import Callable, Container
 
@@ -19,6 +20,8 @@ from nd.commands import status
 from nd.commands.status.command import _collect
 from nd.commands.status.report import Health
 from nd.nomad.errors import StatsPermissionError
+from nd.nomad.models.stats import AllocatedPort
+from nd.ui.prompts import NARROW_JOB_REMEDY, PromptUnavailableError
 from tests.builders import (
     agent_member,
     alloc_stub,
@@ -28,8 +31,10 @@ from tests.builders import (
     job_stub,
     node_stub,
     running_task_states,
+    service_registration,
     to_payload,
 )
+from tests.conftest import PromptAnswers
 from tests.helpers import GIB, MIB, capture_output
 
 
@@ -253,6 +258,12 @@ def test_status_usage_prints_view(
         pytest.param(["--usage", "--hosts"], id="usage-and-hosts"),
         pytest.param(["--watch"], id="watch-without-usage"),
         pytest.param(["--usage", "--watch", "--json"], id="watch-with-json"),
+        pytest.param(["web", "--hosts"], id="name-with-hosts"),
+        pytest.param(["web", "--usage"], id="name-with-usage"),
+        pytest.param(["web", "--usage", "--watch"], id="name-with-watch"),
+        pytest.param(["--tail", "5"], id="tail-without-name"),
+        pytest.param(["web", "--tail", "5", "--json"], id="tail-with-json"),
+        pytest.param(["web", "--tail", "-1"], id="negative-tail"),
     ],
 )
 def test_status_rejects_invalid_flag_combinations(
@@ -395,3 +406,267 @@ def test_status_watch_prints_full_view_on_exit(
     assert len(frames) == 1
     assert "256 MiB" not in frames[0]
     assert "256 MiB" in console.export_text()
+
+
+def _mock_job_allocations(
+    router: respx.Router, nomad_env: str, *, job_by_alloc_id: dict[str, str]
+) -> None:
+    """Mock the endpoints `nd status NAME` reads for one running allocation per job.
+
+    As in Nomad, the allocation list holds the reserved ports only when asked for resources.
+    Each allocation has a three-line log that names it.
+    """
+
+    def respond_allocations(request: httpx.Request) -> httpx.Response:
+        with_resources = request.url.params.get("resources") == "true"
+        ports = [AllocatedPort(label="reserved-port", value=8080, host_ip="10.0.0.1")]
+        allocs = [
+            alloc_stub(
+                alloc_id,
+                job_id=job,
+                node_id="srv1",
+                task_states=running_task_states(job),
+                allocated_resources=allocated({job: (500, 512, 0)}, ports=ports)
+                if with_resources
+                else None,
+            )
+            for alloc_id, job in job_by_alloc_id.items()
+        ]
+        return httpx.Response(200, json=[to_payload(alloc) for alloc in allocs])
+
+    router.get(f"{nomad_env}/v1/allocations").mock(side_effect=respond_allocations)
+    for alloc_id, job in job_by_alloc_id.items():
+        tag = f"traefik.http.routers.{job}.rule=Host(`{job}.example.org`)"
+        router.get(f"{nomad_env}/v1/client/allocation/{alloc_id}/stats").respond(
+            json=to_payload(alloc_usage({job: (100.0, 256 * MIB)}))
+        )
+        router.get(f"{nomad_env}/v1/allocation/{alloc_id}/services").respond(
+            json=[to_payload(service_registration(tags=[tag]))]
+        )
+        router.get(f"{nomad_env}/v1/client/fs/logs/{alloc_id}", name=f"logs-{alloc_id}").respond(
+            text="".join(f"{alloc_id} log line {number}\n" for number in (1, 2, 3))
+        )
+
+
+@pytest.fixture
+def mocked_job_detail(mocked_cluster: None, httpx2_mock: respx.Router, nomad_env: str) -> None:
+    """Add the details of the mocked job's one allocation, `a1`."""
+    _mock_job_allocations(httpx2_mock, nomad_env, job_by_alloc_id={"a1": "web"})
+
+
+@pytest.fixture
+def two_matching_jobs(mocked_cluster: None, httpx2_mock: respx.Router, nomad_env: str) -> None:
+    """Mock the jobs `web` and `web-api`, each with an allocation of its own."""
+    httpx2_mock.get(f"{nomad_env}/v1/jobs").respond(
+        json=[to_payload(job_stub("web")), to_payload(job_stub("web-api"))]
+    )
+    _mock_job_allocations(httpx2_mock, nomad_env, job_by_alloc_id={"a1": "web", "a2": "web-api"})
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+def test_status_name_shows_job_detail(typer_runner) -> None:
+    """Verify `nd status NAME` shows the job's URL, reserved port, and recent log lines."""
+    # Given a job with a routed service, a reserved port, and output
+    console = capture_output()
+
+    # When showing the job by name
+    result = typer_runner.invoke(cli.app, ["status", "web"])
+
+    # Then the panel holds each of them
+    assert result.exit_code == 0
+    output = console.export_text()
+    assert "http://web.example.org" in output
+    assert "10.0.0.1:8080" in output
+    # The label comes only from the reservation, not from the service
+    assert "reserved-port" in output
+    assert "a1 log line 3" in output
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+def test_status_name_tail_zero_reads_no_logs(httpx2_mock: respx.Router, typer_runner) -> None:
+    """Verify --tail 0 sends no log request instead of falling back to the default count."""
+    # Given a job with output
+    # When showing it with no log lines
+    result = typer_runner.invoke(cli.app, ["status", "web", "--tail", "0"])
+
+    # Then no log was requested
+    assert result.exit_code == 0
+    assert not httpx2_mock.routes["logs-a1"].called
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+def test_status_name_tail_limits_log_lines(typer_runner) -> None:
+    """Verify --tail shows only that many of the last log lines."""
+    # Given a job whose log has three lines
+    console = capture_output()
+
+    # When showing the last two
+    result = typer_runner.invoke(cli.app, ["status", "web", "--tail", "2"])
+
+    # Then the first line is left out
+    assert result.exit_code == 0
+    output = console.export_text()
+    assert "log line 1" not in output
+    assert "log line 2" in output
+    assert "log line 3" in output
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+def test_status_name_records_requests_when_verbose(typer_runner) -> None:
+    """Verify -vv counts the listed nodes, and records the requests for the selected job."""
+    # Given a job with one allocation on the only node
+    console = capture_output()
+
+    # When showing it with trace output
+    result = typer_runner.invoke(cli.app, ["status", "web", "-vv"])
+
+    # Then the output covers the listings and the requests after selection
+    assert result.exit_code == 0
+    output = console.export_text()
+    assert re.search(r"/v1/nodes\W+1 items", output)
+    assert "stats, services, logs (1 allocation)" in output
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["status", "web", "--json"], id="after-name"),
+        pytest.param(["status", "--json", "web"], id="before-name"),
+    ],
+)
+def test_status_name_accepts_options_on_either_side(
+    httpx2_mock: respx.Router, typer_runner, args: list[str]
+) -> None:
+    """Verify --json works before or after the name, and reads no logs."""
+    # Given a job with output
+    # When printing the job as JSON
+    result = typer_runner.invoke(cli.app, args)
+
+    # Then the document holds only jobs, and no log was requested
+    assert result.exit_code == 0
+    assert set(json.loads(result.stdout)) == {"jobs"}
+    assert not httpx2_mock.routes["logs-a1"].called
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("two_matching_jobs")
+def test_status_name_json_prints_every_match(typer_runner) -> None:
+    """Verify --json prints every matching job instead of prompting."""
+    # Given two matching jobs and no interactive terminal
+    # When printing them as JSON
+    result = typer_runner.invoke(cli.app, ["status", "web", "--json"])
+
+    # Then both are in the document
+    assert result.exit_code == 0
+    jobs = json.loads(result.stdout)["jobs"]
+    assert [(job["name"], job["urls"], job["allocations"][0]["id"]) for job in jobs] == [
+        ("web", ["http://web.example.org"], "a1"),
+        ("web-api", ["http://web-api.example.org"], "a2"),
+    ]
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("two_matching_jobs")
+def test_status_name_without_terminal_names_usable_remedy(typer_runner) -> None:
+    """Verify several matches off a terminal fail with a remedy that fits a name already given."""
+    # Given two matching jobs and no interactive terminal
+    # When showing them as panels
+    result = typer_runner.invoke(cli.app, ["status", "web"])
+
+    # Then the error carries this command's remedy
+    assert result.exit_code == 1
+    assert isinstance(result.exception, PromptUnavailableError)
+    assert NARROW_JOB_REMEDY in str(result.exception)
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("two_matching_jobs")
+def test_status_name_prompts_for_several_matches(
+    interactive_session: PromptAnswers, typer_runner
+) -> None:
+    """Verify only the job chosen in the prompt is shown."""
+    # Given two matching jobs and a user who picks one
+    interactive_session.choices = [job_stub("web-api")]
+    console = capture_output()
+
+    # When showing jobs by the shared part of their names
+    result = typer_runner.invoke(cli.app, ["status", "web"])
+
+    # Then only the chosen job is in the output
+    assert result.exit_code == 0
+    output = console.export_text()
+    assert "a2 log line" in output
+    assert "a1 log line" not in output
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_cluster", "interactive_session")
+def test_status_name_prompt_tells_same_named_jobs_apart(
+    httpx2_mock: respx.Router, nomad_env: str, mocker: MockerFixture, typer_runner
+) -> None:
+    """Verify the prompt names the namespace of each job that shares its name with another."""
+    # Given one job name in two namespaces, beside a matching job with its own name
+    jobs = [
+        job_stub("web", namespace="apps"),
+        job_stub("web", namespace="staging"),
+        job_stub("web-api", namespace="storage"),
+    ]
+    httpx2_mock.get(f"{nomad_env}/v1/jobs").respond(json=[to_payload(job) for job in jobs])
+    httpx2_mock.get(f"{nomad_env}/v1/allocations").respond(json=[])
+    choose = mocker.patch("nd.ui.prompts.choose_multiple_from_list", return_value=[jobs[0]])
+
+    # When showing the jobs by the shared part of their names
+    result = typer_runner.invoke(cli.app, ["status", "web"])
+
+    # Then the labels differ, and only the repeated name carries a namespace
+    assert result.exit_code == 0
+    labels = [label for label, _job in choose.call_args.args[0]]
+    assert "apps" in labels[0]
+    assert "staging" in labels[1]
+    assert labels[2] == "web-api"
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+@pytest.mark.parametrize("options", [[], ["--json"]], ids=["panel", "json"])
+def test_status_name_without_match_exits_1(typer_runner, options: list[str]) -> None:
+    """Verify a name that matches no job exits 1 with nothing on stdout."""
+    # Given a cluster with no job named like the argument
+    # When showing it
+    result = typer_runner.invoke(cli.app, ["status", "missing", *options])
+
+    # Then the command exits 1 by itself, and prints no document
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.stdout == ""
+
+
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.usefixtures("mocked_job_detail")
+def test_status_name_warns_once_when_refused(
+    httpx2_mock: respx.Router, nomad_env: str, mocker: MockerFixture, typer_runner
+) -> None:
+    """Verify a token refused on stats and logs gets one warning and the rest of the panel."""
+    # Given stats and log routes that refuse the token
+    httpx2_mock.get(f"{nomad_env}/v1/client/allocation/a1/stats").respond(403, text="denied")
+    httpx2_mock.routes["logs-a1"].respond(403, text="denied")
+    warning = mocker.patch("nd.commands.status.command.pp.warning", autospec=True)
+    console = capture_output()
+
+    # When showing the job
+    result = typer_runner.invoke(cli.app, ["status", "web"])
+
+    # Then the job still shows, and one warning names only the refused requests
+    assert result.exit_code == 0
+    assert "http://web.example.org" in console.export_text()
+    warning.assert_called_once()
+    message = warning.call_args.args[0]
+    assert "stats" in message
+    assert "logs" in message
+    assert "services" not in message

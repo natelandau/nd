@@ -5,7 +5,7 @@ import pytest
 from nd.commands.status.render_usage import render_usage
 from nd.commands.status.report import StatusReport, build_report
 from nd.commands.status.usage import HostUsage, TaskUsage
-from tests.builders import alloc_stub, job_stub, node_row, node_stub, nomad_config
+from tests.builders import alloc_stub, job_stub, node_row, node_stub, nomad_config, task_usage_row
 from tests.helpers import GIB, capture_output
 
 
@@ -38,12 +38,9 @@ def _task(
     memory: int | None = 2 * GIB,
     limit: int | None = 4 * GIB,
 ) -> TaskUsage:
-    return TaskUsage(
-        job_id=job,
-        job_name=job,
-        alloc_id="abcdef123456",
-        task=task,
-        show_alloc=False,
+    return task_usage_row(
+        task,
+        job=job,
         cpu_mhz=1200.0 if memory is not None else None,
         memory_bytes=memory,
         memory_limit_bytes=limit,

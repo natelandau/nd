@@ -1,4 +1,4 @@
-"""The ``nd status --json`` document: a stable, script-facing view of a `StatusReport`.
+"""The ``nd status --json`` documents: stable, script-facing views of the cluster and of jobs.
 
 The structs here are the JSON contract. They stay separate from the report classes so
 an internal refactor cannot change what scripts and agents parse.
@@ -14,6 +14,7 @@ import msgspec
 from nd.commands.status.report import correlate_nodes
 
 if TYPE_CHECKING:
+    from nd.commands.status.job_detail import AllocDetail, JobDetail, TaskRow
     from nd.commands.status.report import HostJobRow, HostPanel, StatusReport
     from nd.commands.status.usage import HostUsage, TaskUsage
 
@@ -168,6 +169,65 @@ class StatusJson(msgspec.Struct, frozen=True, kw_only=True):
     usage: list[UsageHostJson] | msgspec.UnsetType = msgspec.UNSET
 
 
+class PortJson(msgspec.Struct, frozen=True, kw_only=True):
+    """An address an allocation listens on.
+
+    ``label`` is null for a service address that matches no reserved port. ``services`` is
+    null when the services are unknown.
+    """
+
+    label: str | None
+    host: str
+    port: int
+    services: list[str] | None
+
+
+class TaskDetailJson(msgspec.Struct, frozen=True, kw_only=True):
+    """A task's state and live usage. Unknown figures are null."""
+
+    name: str
+    state: str
+    cpu_mhz: float | None
+    memory_bytes: int | None
+    memory_limit_bytes: int | None
+
+
+class AllocationDetailJson(msgspec.Struct, frozen=True, kw_only=True):
+    """A current allocation. ``started_at`` is null when Nomad has no start time."""
+
+    id: str
+    group: str
+    node: str
+    status: str
+    started_at: datetime | None
+    ports: list[PortJson]
+    tasks: list[TaskDetailJson]
+
+
+class JobDetailJson(msgspec.Struct, frozen=True, kw_only=True):
+    """A job with its current allocations.
+
+    ``urls`` is null when the URLs are unknown. ``urls_complete`` is false when the services
+    of some allocation could not be read, so a URL can be missing.
+    """
+
+    id: str
+    namespace: str
+    name: str
+    type: str
+    status: str
+    nomad_status: str
+    urls: list[str] | None
+    urls_complete: bool
+    allocations: list[AllocationDetailJson]
+
+
+class JobDetailsJson(msgspec.Struct, frozen=True, kw_only=True):
+    """The whole ``nd status NAME --json`` document."""
+
+    jobs: list[JobDetailJson]
+
+
 def build_status_json(
     report: StatusReport,
     host_panels: list[HostPanel] | None = None,
@@ -291,17 +351,76 @@ def _host_json(host: HostPanel) -> HostJson:
 
 
 def _host_job_json(row: HostJobRow) -> HostJobJson:
-    """Translate one host job row, turning the nanosecond start anchor into a UTC time."""
-    started_at = None
-    if row.run_start_ns > 0:
-        # Integer math, because a float of unix nanoseconds cannot hold every microsecond.
-        seconds, nanos = divmod(row.run_start_ns, 10**9)
-        started_at = datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=nanos // 1000)
+    """Translate one host job row into its JSON form."""
     return HostJobJson(
         id=row.job_id,
         name=row.name,
         type=row.job_type,
         group=row.group,
         status=row.status,
-        started_at=started_at,
+        started_at=_started_at(row.run_start_ns),
+    )
+
+
+def _started_at(run_start_ns: int) -> datetime | None:
+    """Turn a nanosecond start anchor into a UTC time, or None when Nomad gave none."""
+    if run_start_ns <= 0:
+        return None
+    # Integer math, because a float of unix nanoseconds cannot hold every microsecond.
+    seconds, nanos = divmod(run_start_ns, 10**9)
+    return datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=nanos // 1000)
+
+
+def build_job_details_json(jobs: list[JobDetail]) -> JobDetailsJson:
+    """Translate job details into the JSON document scripts and agents read.
+
+    Args:
+        jobs: The jobs to include, in document order.
+
+    Returns:
+        JobDetailsJson: The document, ready for `print_json`. It leaves out logs.
+    """
+    return JobDetailsJson(
+        jobs=[
+            JobDetailJson(
+                id=job.job_id,
+                namespace=job.namespace,
+                name=job.name,
+                type=job.type,
+                status=job.status,
+                nomad_status=job.nomad_status,
+                urls=job.urls,
+                urls_complete=job.urls_complete,
+                allocations=[_allocation_detail_json(alloc) for alloc in job.allocations],
+            )
+            for job in jobs
+        ]
+    )
+
+
+def _allocation_detail_json(alloc: AllocDetail) -> AllocationDetailJson:
+    """Translate one allocation's details into its JSON form."""
+    return AllocationDetailJson(
+        id=alloc.alloc_id,
+        group=alloc.group,
+        node=alloc.node_name,
+        status=alloc.status,
+        started_at=_started_at(alloc.run_start_ns),
+        ports=[
+            PortJson(label=port.label, host=port.host, port=port.port, services=port.services)
+            for port in alloc.ports
+        ],
+        tasks=[_task_detail_json(task) for task in alloc.tasks],
+    )
+
+
+def _task_detail_json(task: TaskRow) -> TaskDetailJson:
+    """Translate one task row into its JSON form."""
+    usage = task.usage
+    return TaskDetailJson(
+        name=task.name,
+        state=task.state,
+        cpu_mhz=None if usage is None else usage.cpu_mhz,
+        memory_bytes=None if usage is None else usage.memory_bytes,
+        memory_limit_bytes=None if usage is None else usage.memory_limit_bytes,
     )
