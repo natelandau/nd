@@ -2,22 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
+import signal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
+import nd.commands._lifecycle as lifecycle_mod
 import nd.commands.update as update_mod
 from nd.binary import NomadBinaryError
 from nd.cli import app
+from nd.commands._interrupt import GracefulInterrupt
 from nd.commands._lifecycle import StopOutcome
 from nd.commands._orchestration import Outcome, Severity
 from nd.commands.update import UpdateTarget, build_update_targets
 from nd.jobfiles import JobFile
 from nd.nomad import NomadError
 from nd.nomad.models.deployment import TaskGroupDeploymentState
-from tests.builders import deployment, job_stub, register_response, to_payload
-from tests.helpers import NOMAD_TEST_ADDR, async_return, discard_panel_update, run_with_client
+from tests.builders import alloc_stub, deployment, job_stub, register_response, to_payload
+from tests.helpers import (
+    NOMAD_TEST_ADDR,
+    async_return,
+    capture_output,
+    discard_panel_update,
+    run_with_client,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -108,7 +119,14 @@ def _update_web(
     """Run the per-job update for the `web` target against the mocked cluster."""
     return run_with_client(
         lambda client: update_mod._update_one(
-            client, _web_target(), node_names={}, update=update, nomad=nomad, purge=purge
+            client,
+            _web_target(),
+            node_names={},
+            update=update,
+            nomad=nomad,
+            purge=purge,
+            interrupt=GracefulInterrupt(),
+            unregistered=set(),
         )
     )
 
@@ -430,3 +448,74 @@ def test_update_invalid_job_file_exits_without_stopping(
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert not any(call.request.method in ("DELETE", "POST") for call in httpx2_mock.calls)
+
+
+@pytest.mark.usefixtures("nomad_env")
+@pytest.mark.httpx2(assert_all_called=False)
+@pytest.mark.parametrize(
+    ("point", "presses", "stopped", "registered"),
+    [
+        pytest.param("compile", 1, False, False, id="before-stop-leaves-job-running"),
+        pytest.param("drain", 1, True, True, id="while-draining-registers-again"),
+        pytest.param("rollout", 1, True, True, id="during-rollout-stops-watching"),
+        pytest.param("drain", 2, True, False, id="second-press-quits-and-names-job"),
+        pytest.param("drain", 3, True, False, id="third-press-still-names-job"),
+    ],
+)
+def test_update_interrupt_never_silently_leaves_job_down(
+    job_files: Callable[..., Path],
+    compiling_binary: MagicMock,
+    httpx2_mock: respx.Router,
+    monkeypatch: pytest.MonkeyPatch,
+    typer_runner,
+    point: str,
+    presses: int,
+    *,
+    stopped: bool,
+    registered: bool,
+) -> None:
+    """Verify Ctrl-C brings a stopped job back, and a second one says what is down."""
+    # Given an update of a running job that receives Ctrl-C at one point
+    pressed = False
+
+    def press_at(here: str) -> None:
+        nonlocal pressed
+        if here == point and not pressed:
+            pressed = True
+            for _ in range(presses):
+                signal.raise_signal(signal.SIGINT)
+
+    async def compile_job(_path: Path) -> bytes:
+        press_at("compile")
+        await asyncio.sleep(0.01)  # the real compile waits on a subprocess
+        return _WEB_BODY
+
+    def list_allocations(_request: httpx.Request) -> httpx.Response:
+        drained = pressed or point != "drain"
+        press_at("drain")
+        return httpx.Response(200, json=[] if drained else [to_payload(alloc_stub())])
+
+    def list_deployments(_request: httpx.Request) -> httpx.Response:
+        press_at("rollout")
+        return httpx.Response(200, json=[to_payload(deployment("web", create_index=10))])
+
+    monkeypatch.setattr(lifecycle_mod, "POLL_INTERVAL_SECONDS", 0.01)
+    job_files("web.hcl", "web")
+    compiling_binary.compile_job.side_effect = compile_job
+    web_url = f"{NOMAD_TEST_ADDR}/v1/job/web"
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(json=[to_payload(job_stub("web"))])
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/nodes").respond(json=[])
+    stop_route = httpx2_mock.delete(web_url).respond(json={"EvalID": "e1"})
+    register_route = _mock_successful_redeploy(httpx2_mock)
+    httpx2_mock.get(f"{web_url}/allocations").mock(side_effect=list_allocations)
+    httpx2_mock.get(f"{web_url}/deployments").mock(side_effect=list_deployments)
+    console = capture_output(width=200)
+
+    # When updating
+    result = typer_runner.invoke(app, ["update", "web", "--force"])
+
+    # Then a job that was stopped is registered again, or reported with how to start it
+    assert result.exit_code == 130
+    assert stop_route.called is stopped
+    assert register_route.called is registered
+    assert ("nd run web" in console.export_text()) is (stopped and not registered)

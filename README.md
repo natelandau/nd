@@ -186,11 +186,8 @@ Use these keys to scroll a view that fills the terminal:
 | PgUp and PgDn, or `b` and Space | The previous or next page |
 | Home and End, or `g` and `G`    | The top or the end        |
 
-When the view ends, or when you press Ctrl-C, `nd` prints the full view in your
-terminal.
-
-> **CAUTION:** Do not press Ctrl-C while `nd update` drains a job. `nd` stops before it
-> registers the job again, and the job stays down until you run `nd run`.
+When the view ends, `nd` prints the full view in your terminal. Ctrl-C ends the view,
+but `nd update` first [starts its stopped jobs again](#updating-jobs).
 
 ### Previewing before you act
 
@@ -245,6 +242,18 @@ shows why, the same as `nd run`. The job is fully recreated, so
 expect brief downtime. `nd update` confirms before it acts unless you pass `--force`
 (`-f`). It purges the job by default, while `nd stop` purges only with `--purge`.
 Pass `--no-purge` to keep the job's version history.
+
+If you press Ctrl-C during an update, `nd` starts the stopped jobs again before it quits:
+
+- A job that is not stopped yet continues to run the old version.
+- A stopped job drains, and then `nd` registers it again. If the drain fails or takes more
+  than two minutes, `nd` does not register the job, and reports it.
+- A registered job continues its rollout, but `nd` does not watch it.
+
+The command then exits with code 130.
+
+> **CAUTION:** Do not press Ctrl-C a second time unless you must quit immediately. A
+> stopped job can stay down. `nd` prints the `nd run` command for each such job.
 
 ```bash
 nd update                 # choose from every running job that has a local file

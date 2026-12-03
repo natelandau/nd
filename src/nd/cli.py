@@ -26,6 +26,7 @@ from nd.commands import (
     volume,
 )
 from nd.commands import list as list_cmd
+from nd.constants import INTERRUPTED_EXIT_CODE
 from nd.nomad import (
     NomadAuthError,
     NomadConfigError,
@@ -186,9 +187,8 @@ def main() -> None:
     try:
         _run_app()
     except KeyboardInterrupt as exc:
-        # 130 = 128 + SIGINT(2), the conventional shell exit code for Ctrl-C.
         pp.warning("Aborted")
-        raise SystemExit(130) from exc
+        raise SystemExit(INTERRUPTED_EXIT_CODE) from exc
     except (PromptUnavailableError, SelectionError) as exc:
         pp.error(_plain(exc))
         raise SystemExit(1) from exc

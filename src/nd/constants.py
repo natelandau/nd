@@ -104,3 +104,6 @@ USAGE_WARN_FRACTION = 0.80
 USAGE_CRITICAL_FRACTION = 0.95
 # Most stats requests in flight at once.
 USAGE_STATS_CONCURRENCY = 16
+
+# 128 + SIGINT(2), the conventional shell exit code for Ctrl-C
+INTERRUPTED_EXIT_CODE = 130

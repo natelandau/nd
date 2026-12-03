@@ -26,6 +26,7 @@ from rich.text import Text
 from nd.constants import LIVE_FRAME_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import TracebackType
 
     from rich.console import (
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
         ConsoleRenderable,
         RenderableType,
     )
+
+DEFAULT_INTERRUPT_HINT = "Ctrl-C to quit"
 
 _KEY_PATTERN = re.compile(rb"\x1b[\[O][0-9;]*[A-Za-z~]|.", re.DOTALL)
 _LINE_KEYS = {b"\x1b[A": -1, b"\x1bOA": -1, b"k": -1, b"\x1b[B": 1, b"\x1bOB": 1, b"j": 1}
@@ -93,6 +96,8 @@ class ScrollingLive:
         animated: Redraw on every tick, for content that has spinners or changes in
             place. Such content needs no `update` call to show a change.
         full_screen: Start full screen even when the content fits.
+        interrupt_hint: Say what Ctrl-C does at this moment. The status line shows it in
+            full screen, and a line below the content shows it inline.
     """
 
     def __init__(
@@ -102,11 +107,13 @@ class ScrollingLive:
         console: Console,
         animated: bool = False,
         full_screen: bool = False,
+        interrupt_hint: Callable[[], str] | None = None,
     ) -> None:
         self._content = content
         self._console = console
         self._animated = animated
         self._full_screen = full_screen
+        self._interrupt_hint = interrupt_hint
         self._notice: str | None = None
         self._lines: list[list[Segment]] = []
         self._drawn_size: ConsoleDimensions | None = None
@@ -290,7 +297,8 @@ class ScrollingLive:
         """Render the content, going full screen once it outgrows the terminal."""
         self._drawn_size = self._console.size
         self._lines = self._console.render_lines(self._content, pad=False)
-        if not self._full_screen and len(self._lines) > self._drawn_size.height:
+        inline_height = len(self._lines) + (self._interrupt_hint is not None)
+        if not self._full_screen and inline_height > self._drawn_size.height:
             self._stop_live()
             self._full_screen = True
             self._start_live()
@@ -307,11 +315,14 @@ class ScrollingLive:
             lines = lines[self._offset : self._offset + height]
             padding: list[list[Segment]] = [[] for _ in range(height - len(lines))]
             lines = [*lines, *padding, self._status_line()]
+        elif self._interrupt_hint is not None:
+            lines = [*lines, self._dim_line(self._interrupt_hint())]
         self._live.update(SegmentLines(lines, new_lines=True), refresh=True)
 
     def _status_line(self) -> list[Segment]:
         total = len(self._lines)
-        parts: list[str] = []
+        # First, because a narrow terminal cuts off the end of the line
+        parts = [self._interrupt_hint() if self._interrupt_hint else DEFAULT_INTERRUPT_HINT]
         if total > self._page_height():
             last = min(self._offset + self._page_height(), total)
             parts.append(f"lines {self._offset + 1}-{last} of {total}")
@@ -319,7 +330,10 @@ class ScrollingLive:
             parts.append(" ".join(self._notice.splitlines()))
         if total > self._page_height() and self._input is not None:
             parts.append("↑↓ PgUp PgDn Home End to scroll")
-        parts.append("Ctrl-C to stop")
-        line = Text.from_markup(" · ".join(parts), style="dim", overflow="ellipsis")
+        return self._dim_line(" · ".join(parts))
+
+    def _dim_line(self, markup: str) -> list[Segment]:
+        """Render markup as one dim line, cut off at the terminal width."""
+        line = Text.from_markup(markup, style="dim", overflow="ellipsis")
         line.no_wrap = True
         return self._console.render_lines(line, pad=False)[0]
