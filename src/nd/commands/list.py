@@ -15,7 +15,7 @@ from nd.commands._common import (
     command_app,
     configure_verbosity,
 )
-from nd.jobfiles import discover_job_files, load_job_directories
+from nd.jobfiles import discover_job_files, load_job_directories, match_jobs_to_files
 from nd.nomad import NomadClient, NomadConfig
 from nd.ui.json_output import print_json
 from nd.ui.links import WebUi
@@ -66,7 +66,7 @@ def list_json_rows(rows: list[ListRow]) -> list[ListJsonRow]:
 def build_rows(
     files: list[JobFile], jobs: list[JobListStub], *, hide_running: bool = False
 ) -> list[ListRow]:
-    """Join discovered job files to cluster jobs by name, classifying each.
+    """Join discovered job files to cluster jobs, classifying each.
 
     A file with no resolved job name still appears (with no name, shown as ``?``) so unresolved
     interpolated names are visible rather than silently dropped. A deployed job
@@ -79,21 +79,24 @@ def build_rows(
             only dead and not-deployed files remain.
 
     Returns:
-        Sorted list of rows, one per job name per file.
+        Sorted list of rows, one per file.
     """
-    jobs_by_name = {job.name: job for job in jobs}
+    jobs_by_file = {
+        match.candidate.file: match.job for match in match_jobs_to_files(jobs=jobs, files=files)
+    }
     rows: list[ListRow] = []
     for jf in files:
-        names: list[str | None] = [*jf.job_names] or [None]
-        for name in names:
-            job = jobs_by_name.get(name) if name else None
-            status = job.status if job else NOT_DEPLOYED
-            if hide_running and job is not None and job.is_running:
-                continue
-            link_id = job.id if job else None
-            rows.append(
-                ListRow(job_name=name, path=str(jf.path), cluster_status=status, link_id=link_id)
+        job = jobs_by_file.get(jf)
+        if hide_running and job is not None and job.is_running:
+            continue
+        rows.append(
+            ListRow(
+                job_name=jf.job_name,
+                path=str(jf.path),
+                cluster_status=job.status if job else NOT_DEPLOYED,
+                link_id=job.id if job else None,
             )
+        )
     return sorted(rows, key=lambda r: r.job_name or "")
 
 

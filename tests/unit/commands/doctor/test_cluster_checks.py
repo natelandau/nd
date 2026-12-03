@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import msgspec
 import pytest
 
 from nd.commands.doctor.cluster_checks import (
@@ -18,6 +17,7 @@ from nd.commands.doctor.cluster_checks import (
     check_unused_volume,
 )
 from nd.commands.doctor.findings import FindingSeverity, JobDrift
+from nd.jobfiles import JobCandidate, JobFile
 from tests.builders import (
     agent_member,
     alloc_stub,
@@ -35,6 +35,8 @@ from tests.builders import (
 if TYPE_CHECKING:
     from nd.nomad.models.allocation import AllocListStub
     from nd.nomad.models.job import JobDiff, JobListStub, JobSpec
+
+_WEB_CANDIDATE = JobCandidate(name="web", file=JobFile(path=Path("/jobs/web.hcl"), job_name="web"))
 
 
 @pytest.mark.parametrize(
@@ -167,7 +169,7 @@ def test_check_no_local_file(
     # Given one job with or without a matching local file
     snapshot = doctor_snapshot(
         jobs=[job],
-        job_file_paths={"web": Path("/jobs/web.hcl")} if has_file else {},
+        job_files={"web": _WEB_CANDIDATE} if has_file else {},
         job_directories_configured=configured,
         unnamed_job_files=[Path("/jobs/templated.hcl")] if unnamed_file else [],
     )
@@ -178,6 +180,21 @@ def test_check_no_local_file(
     # Then only a live job without a file is reported, when job directories exist
     assert [(f.target, f.fix_hint) for f in findings] == expected
     assert all(f.severity == FindingSeverity.INFO for f in findings)
+
+
+def test_check_no_local_file_offers_no_stop_for_a_shared_name() -> None:
+    """Verify no stop hint is given when `nd stop` could also pick a job that has a file."""
+    # Given web with a file, and an unrelated running job that is also named web
+    snapshot = doctor_snapshot(
+        jobs=[job_stub("web"), job_stub("web", job_id="unrelated")],
+        job_files={"web": _WEB_CANDIDATE},
+    )
+
+    # When checking local files
+    findings = check_no_local_file(snapshot)
+
+    # Then the unrelated job is reported without a stop hint
+    assert [(f.job_id, f.fix_hint) for f in findings] == [("unrelated", None)]
 
 
 @pytest.mark.parametrize(
@@ -301,7 +318,7 @@ def test_check_job_drift_keeps_same_named_jobs_apart() -> None:
     """Verify jobs sharing a name in different namespaces keep their own plan results."""
     # Given web in two namespaces, where only the media one changed
     default_web = job_stub("web")
-    media_web = msgspec.structs.replace(job_stub("web"), namespace="media")
+    media_web = job_stub("web", namespace="media")
     snapshot = doctor_snapshot(
         jobs=[default_web, media_web],
         job_drift={default_web: job_diff(type_="None"), media_web: job_diff()},
@@ -312,3 +329,18 @@ def test_check_job_drift_keeps_same_named_jobs_apart() -> None:
 
     # Then exactly one finding is reported
     assert len(findings) == 1
+
+
+def test_check_job_drift_suggests_the_name_nd_plan_accepts() -> None:
+    """Verify the plan hint uses the file's label when the job sets another name."""
+    # Given a drifted job named other whose file declares web
+    job = job_stub("other", job_id="web")
+    snapshot = doctor_snapshot(
+        jobs=[job], job_drift={job: job_diff()}, job_files={"web": _WEB_CANDIDATE}
+    )
+
+    # When checking for drift
+    findings = check_job_drift(snapshot)
+
+    # Then the hint names the label
+    assert [f.fix_hint for f in findings] == ["nd plan web"]

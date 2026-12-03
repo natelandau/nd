@@ -21,7 +21,14 @@ from nd.commands.update import UpdateTarget, build_update_targets
 from nd.jobfiles import JobFile
 from nd.nomad import NomadError
 from nd.nomad.models.deployment import TaskGroupDeploymentState
-from tests.builders import alloc_stub, deployment, job_stub, register_response, to_payload
+from tests.builders import (
+    alloc_stub,
+    compiled_job,
+    deployment,
+    job_stub,
+    register_response,
+    to_payload,
+)
 from tests.helpers import (
     NOMAD_TEST_ADDR,
     async_return,
@@ -69,8 +76,8 @@ def _web_target() -> UpdateTarget:
     """Build an update target for the running `web` job and its local file."""
     return UpdateTarget(
         name="web",
-        file=JobFile(path=Path("/j/web.hcl"), job_names=["web"]),
-        job=job_stub("web"),
+        file=JobFile(path=Path("/j/web.hcl"), job_name="web"),
+        jobs=(job_stub("web"),),
     )
 
 
@@ -133,20 +140,36 @@ def _update_web(
 
 def test_build_update_targets_intersects_running_and_local() -> None:
     """Verify only running jobs that also have a local file become update targets."""
-    # Given two files (web declares web+api, db declares db) and running web+ghost
+    # Given two files (web and db) and running web+ghost
     files = [
-        JobFile(path=Path("/j/web.hcl"), job_names=["web", "api"]),
-        JobFile(path=Path("/j/db.hcl"), job_names=["db"]),
+        JobFile(path=Path("/j/web.hcl"), job_name="web"),
+        JobFile(path=Path("/j/db.hcl"), job_name="db"),
     ]
     running = [job_stub("web"), job_stub("ghost")]
 
     # When building update targets
     targets: list[UpdateTarget] = build_update_targets(files, running)
 
-    # Then only "web" qualifies: api is not running, db is not running, ghost has no file
+    # Then only "web" qualifies: db is not running, ghost has no file
     assert [t.name for t in targets] == ["web"]
     assert targets[0].file.path == Path("/j/web.hcl")
-    assert targets[0].job.id == "web"
+    assert [job.id for job in targets[0].jobs] == ["web"]
+
+
+def test_build_update_targets_never_takes_a_running_job_for_a_dead_one() -> None:
+    """Verify a running job that only shares a name is not updated in place of a dead job."""
+    # Given a dead job with the file's ID and an unrelated running job with that name
+    files = [JobFile(path=Path("/j/web.hcl"), job_name="web")]
+    jobs = [
+        job_stub("web", status="dead"),
+        job_stub("web", job_id="unrelated"),
+    ]
+
+    # When building update targets
+    targets = build_update_targets(files, jobs)
+
+    # Then nothing is updated
+    assert targets == []
 
 
 @pytest.mark.parametrize(
@@ -172,6 +195,35 @@ def test_update_one_compile_failure_skips_stop(
     assert outcome.severity is Severity.FAIL
     assert "compile failed" in outcome.detail
     assert not any(call.request.method == "DELETE" for call in httpx2_mock.calls)
+
+
+def test_update_one_never_stops_a_job_with_another_id(
+    httpx2_mock: respx.Router, fake_nomad_binary: MagicMock
+) -> None:
+    """Verify a file that compiles to another job ID does not stop the job that shares its name."""
+    # Given a running job with ID web and a file that compiles to another ID
+    fake_nomad_binary.compile_job.return_value = b'{"Job": {"ID": "web-prod"}}'
+
+    # When updating it
+    outcome = _update_web(fake_nomad_binary)
+
+    # Then it fails and the running job is left alone
+    assert outcome.severity is Severity.FAIL
+    assert not httpx2_mock.calls
+
+
+def test_update_target_picks_the_running_job_its_file_deploys() -> None:
+    """Verify each file that shares a label picks the job with the ID it compiles to."""
+    # Given two running jobs named web and a file that declares web
+    files = [JobFile(path=Path("/j/web.hcl"), job_name="web")]
+    jobs = [job_stub("web", job_id="web-prod"), job_stub("web", job_id="web-staging")]
+    (target,) = build_update_targets(files, jobs)
+
+    # When picking the job for each ID the file could compile to
+    picked = [target.running_job(compiled_job(job.id)).id for job in jobs]
+
+    # Then the compiled ID decides, whatever the order of the jobs
+    assert picked == ["web-prod", "web-staging"]
 
 
 def test_update_one_aborts_register_when_stop_fails(
@@ -386,24 +438,34 @@ def test_update_no_candidates_exits_clean(httpx2_mock: respx.Router, typer_runne
 
 
 @pytest.mark.usefixtures("nomad_env")
+@pytest.mark.parametrize(
+    ("compiled_id", "expected_exit"),
+    [
+        pytest.param("web", 0, id="would-recreate"),
+        pytest.param("web-prod", 1, id="would-refuse-another-id"),
+    ],
+)
 def test_update_dry_run_reports_without_acting(
     job_files: Callable[..., Path],
     fake_nomad_binary: MagicMock,
     httpx2_mock: respx.Router,
     typer_runner,
+    compiled_id: str,
+    expected_exit: int,
 ) -> None:
-    """Verify --dry-run validates and reports but stops or registers nothing."""
-    # Given one local file whose job is running, and a stubbed binary
+    """Verify --dry-run fails where a real update would, and stops or registers nothing."""
+    # Given one local file whose name matches a running job, and the ID it compiles to
     job_files("web.hcl", "web")
     httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(json=[to_payload(job_stub("web"))])
-    nomad = fake_nomad_binary
+    fake_nomad_binary.compile_job.return_value = compiled_job(compiled_id)
 
     # When invoking update --force --dry-run naming the job
     result = typer_runner.invoke(app, ["update", "web", "--force", "--dry-run"])
 
-    # Then it exits 0, validates the file, and issues no stop or register
-    assert result.exit_code == 0
-    nomad.validate_all.assert_called_once()
+    # Then the exit code says whether it would work, and no stop or register is issued
+    assert result.exit_code == expected_exit
+    assert expected_exit == 0 or isinstance(result.exception, SystemExit)
+    fake_nomad_binary.validate_all.assert_called_once()
     assert not any(call.request.method in ("DELETE", "POST") for call in httpx2_mock.calls)
 
 

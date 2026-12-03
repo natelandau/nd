@@ -194,7 +194,7 @@ def test_collect_snapshot_reads_local_files(
     snapshot = run_with_client(_collect)
 
     # Then local files and specs are available to the checks
-    assert snapshot.job_file_paths == {"web": path}
+    assert {job_id: c.file.path for job_id, c in snapshot.job_files.items()} == {"web": path}
     assert snapshot.job_directories_configured is True
     assert snapshot.volume_spec_names == frozenset({"data"})
     assert [spec.name for spec in snapshot.job_specs] == ["web"]
@@ -326,6 +326,25 @@ def test_collect_snapshot_records_rejected_plan(
     drift = _drift_by_name(snapshot)["web"]
     assert isinstance(drift, str)
     assert drift.startswith(expected)
+
+
+def test_collect_snapshot_never_plans_a_file_against_another_job(
+    cluster: respx.Router, nomad_env: str, job_files, fake_nomad_binary: MagicMock
+) -> None:
+    """Verify a file that only shares a running job's name is not compared with that job."""
+    # Given a running job named web with its own ID, and a file that deploys job ID web
+    job_files("web.hcl", "web")
+    cluster.routes["jobs"].respond(json=[to_payload(job_stub("web", job_id="unrelated"))])
+    cluster.get(f"{nomad_env}/v1/job/unrelated").respond(
+        json=to_payload(job_spec("web", tasks=[task_spec()]))
+    )
+    fake_nomad_binary.compile_job.side_effect = _compiled
+
+    # When collecting the snapshot
+    snapshot = run_with_client(_collect)
+
+    # Then the result is a reason, not a diff of another job
+    assert isinstance(_drift_by_name(snapshot)["web"], str)
 
 
 def test_collect_snapshot_without_plan_permission(

@@ -47,7 +47,8 @@ def doctor(
         findings = resolve_targets(
             job_findings, name, name_of=lambda f: f.job_name or ""
         ).candidates
-    render_findings(findings, file_paths=snapshot.job_file_paths, ui=WebUi(config.ui_base))
+    file_paths = {job_id: local.file.path for job_id, local in snapshot.job_files.items()}
+    render_findings(findings, file_paths=file_paths, ui=WebUi(config.ui_base))
     # Info findings are advice only; anything worse fails the command.
     if any(f.severity is not FindingSeverity.INFO for f in findings):
         raise typer.Exit(code=1)

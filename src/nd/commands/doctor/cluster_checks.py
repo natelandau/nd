@@ -131,8 +131,9 @@ def check_no_local_file(snapshot: DoctorSnapshot) -> list[Finding]:
 
     Periodic and parameterized children are skipped, since only their parent has a file.
     Returns nothing when no job directories are configured, since every job would match.
-    A file that names its job with a variable could declare any job, so while one exists
-    no finding offers to stop its job.
+    A file whose job name is computed or unreadable could declare any job, so while one
+    exists no finding offers to stop its job. `nd stop` selects by name, so a job that shares
+    its name with another running job gets no offer either.
 
     Returns:
         list[Finding]: One info finding per job that is not dead and has no file.
@@ -140,7 +141,8 @@ def check_no_local_file(snapshot: DoctorSnapshot) -> list[Finding]:
     if not snapshot.job_directories_configured:
         return []
     names_unknown = bool(snapshot.unnamed_job_files)
-    problem = "job name may be templated" if names_unknown else ""
+    problem = "a job file has no readable name" if names_unknown else ""
+    running_names = Counter(job.name for job in snapshot.jobs if job.is_running)
     return [
         job_finding(
             check="no-local-file",
@@ -148,10 +150,12 @@ def check_no_local_file(snapshot: DoctorSnapshot) -> list[Finding]:
             job_id=job.id,
             job_name=job.name,
             problem=problem,
-            fix_hint=f"nd stop {job.name}" if job.is_running and not names_unknown else None,
+            fix_hint=f"nd stop {job.name}"
+            if job.is_running and not names_unknown and running_names[job.name] == 1
+            else None,
         )
         for job in sorted(snapshot.jobs, key=lambda j: j.name)
-        if job.status != "dead" and not job.is_child and job.name not in snapshot.job_file_paths
+        if job.status != "dead" and not job.is_child and job.id not in snapshot.job_files
     ]
 
 
@@ -191,7 +195,12 @@ def check_job_drift(snapshot: DoctorSnapshot) -> list[Finding]:
         if isinstance(drift, str):
             problem, fix_hint = f"plan failed: {drift}", None
         elif drift.is_changed:
-            problem, fix_hint = _describe_diff(drift), f"nd plan {job.name}"
+            # nd plan matches the file's label, which the job's own name can differ from
+            local = snapshot.job_files.get(job.id)
+            problem, fix_hint = (
+                _describe_diff(drift),
+                f"nd plan {local.name if local else job.name}",
+            )
         else:
             continue
         findings.append(

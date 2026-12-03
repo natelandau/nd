@@ -62,6 +62,7 @@ from nd.volumefiles import VolumeSpec
 from tests.helpers import NOMAD_TEST_ADDR
 
 if TYPE_CHECKING:
+    from nd.jobfiles import JobCandidate
     from nd.nomad.models import NomadModel
 
 
@@ -81,18 +82,19 @@ def to_payload(model: NomadModel) -> dict[str, object]:
 def job_stub(
     name: str = "web",
     *,
+    job_id: str | None = None,
     status: str = "running",
     job_type: str = "service",
     parent_id: str = "",
     namespace: str = "default",
 ) -> JobListStub:
-    """Build a job list entry whose ID equals its name.
+    """Build a job list entry whose ID equals its name unless ``job_id`` is given.
 
     Returns:
         JobListStub: The job.
     """
     return JobListStub(
-        id=name,
+        id=job_id or name,
         name=name,
         type=job_type,
         status=status,
@@ -482,7 +484,7 @@ def doctor_snapshot(
     members: list[AgentMember] | None = None,
     evals: list[EvalListStub] | None = None,
     volumes: list[HostVolumeListStub] | None = None,
-    job_file_paths: dict[str, Path] | None = None,
+    job_files: dict[str, JobCandidate] | None = None,
     job_directories_configured: bool = True,
     unnamed_job_files: list[Path] | None = None,
     volume_spec_names: frozenset[str] = frozenset(),
@@ -503,7 +505,7 @@ def doctor_snapshot(
         members=members or [],
         evals=evals or [],
         volumes=volumes or [],
-        job_file_paths=job_file_paths or {},
+        job_files=job_files or {},
         job_directories_configured=job_directories_configured,
         unnamed_job_files=unnamed_job_files or [],
         volume_spec_names=volume_spec_names,

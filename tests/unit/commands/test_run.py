@@ -11,7 +11,7 @@ import nd.commands.run as run_mod
 from nd.binary import NomadBinaryError
 from nd.cli import app
 from nd.commands._orchestration import Outcome, Severity
-from nd.jobfiles import JobFile, candidates_for
+from nd.jobfiles import JobFile, JobFileMatch, candidates_for
 from nd.nomad.models.deployment import TaskGroupDeploymentState
 from tests.builders import (
     alloc_stub,
@@ -41,23 +41,19 @@ _WEB_BODY = (
 
 def _dead_targets(*names: str) -> list[JobCandidate]:
     """Build run candidates for the given job names (one file each)."""
-    files = [JobFile(path=Path(f"/j/{n}.hcl"), job_names=[n]) for n in names]
+    files = [JobFile(path=Path(f"/j/{n}.hcl"), job_name=n) for n in names]
     return candidates_for(files)
 
 
-def test_cluster_job_states_splits_running_and_dead(httpx2_mock: respx.Router) -> None:
-    """Verify the cluster job list is split into running and dead name sets."""
-    # Given a cluster reporting one running and one dead job
-    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(
-        json=[to_payload(job_stub("web")), to_payload(job_stub("api", status="dead"))]
-    )
-
-    # When fetching the split job states
-    running, dead = run_with_client(run_mod._cluster_job_states)
-
-    # Then running and dead are separated by status
-    assert running == {"web"}
-    assert dead == {"api"}
+def _dead_matches(*names: str, job_id: str | None = None) -> list[JobFileMatch]:
+    """Pair run candidates with dead cluster jobs; the job ID defaults to the name."""
+    return [
+        JobFileMatch(
+            candidate=candidate,
+            job=job_stub(candidate.name, job_id=job_id, status="dead"),
+        )
+        for candidate in _dead_targets(*names)
+    ]
 
 
 @pytest.mark.usefixtures("nomad_env")
@@ -167,15 +163,17 @@ def test_run_app_explains_a_failed_deploy(
 
 
 def test_maybe_purge_dead_clean_purges_all(httpx2_mock: respx.Router) -> None:
-    """Verify --clean purges every dead target without prompting."""
-    # Given a dead target and clean=True
-    delete_route = httpx2_mock.delete(f"{NOMAD_TEST_ADDR}/v1/job/web").respond(
+    """Verify --clean purges a dead target by its Nomad ID without prompting."""
+    # Given a dead target whose ID differs from its file's label, and clean=True
+    delete_route = httpx2_mock.delete(f"{NOMAD_TEST_ADDR}/v1/job/web-prod").respond(
         json={"EvalID": "e1"}
     )
 
     # When purging with clean set
     run_with_client(
-        lambda client: run_mod._maybe_purge_dead(client, _dead_targets("web"), clean=True)
+        lambda client: run_mod._maybe_purge_dead(
+            client, _dead_matches("web", job_id="web-prod"), clean=True
+        )
     )
 
     # Then a purging deregister is issued for the dead job
@@ -193,7 +191,7 @@ def test_maybe_purge_dead_declined_does_not_purge(
 
     # When purging without clean
     run_with_client(
-        lambda client: run_mod._maybe_purge_dead(client, _dead_targets("web"), clean=False)
+        lambda client: run_mod._maybe_purge_dead(client, _dead_matches("web"), clean=False)
     )
 
     # Then no DELETE request is made
@@ -210,7 +208,7 @@ def test_maybe_purge_dead_non_interactive_does_not_prompt(
 
     # When purging without clean
     run_with_client(
-        lambda client: run_mod._maybe_purge_dead(client, _dead_targets("web"), clean=False)
+        lambda client: run_mod._maybe_purge_dead(client, _dead_matches("web"), clean=False)
     )
 
     # Then no DELETE request is made and the prompt is skipped
@@ -225,7 +223,7 @@ def test_maybe_purge_dead_continues_after_one_failure(httpx2_mock: respx.Router)
 
     # When purging both with clean set
     run_with_client(
-        lambda client: run_mod._maybe_purge_dead(client, _dead_targets("web", "api"), clean=True)
+        lambda client: run_mod._maybe_purge_dead(client, _dead_matches("web", "api"), clean=True)
     )
 
     # Then both are attempted despite the first failing
@@ -266,13 +264,16 @@ def test_run_clean_purges_dead_before_register(
 
 
 @pytest.mark.usefixtures("nomad_env")
-@pytest.mark.usefixtures("fake_nomad_binary")
 def test_run_clean_dry_run_does_not_purge(
-    httpx2_mock: respx.Router, job_files: Callable[..., Path], typer_runner
+    httpx2_mock: respx.Router,
+    job_files: Callable[..., Path],
+    fake_nomad_binary: MagicMock,
+    typer_runner,
 ) -> None:
     """Verify --dry-run reports the purge but never issues the deregister."""
     # Given a discovered dead job and --clean --dry-run
     job_files("web.hcl", "web")
+    fake_nomad_binary.compile_job.return_value = _WEB_BODY
     httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(
         json=[to_payload(job_stub("web", status="dead"))]
     )
@@ -281,6 +282,29 @@ def test_run_clean_dry_run_does_not_purge(
     result = typer_runner.invoke(app, ["run", "web", "--clean", "--dry-run"])
 
     # Then nothing is purged
+    assert result.exit_code == 0
+    assert not any(call.request.method == "DELETE" for call in httpx2_mock.calls)
+
+
+@pytest.mark.usefixtures("nomad_env")
+def test_run_clean_keeps_a_dead_job_with_another_id(
+    httpx2_mock: respx.Router,
+    job_files: Callable[..., Path],
+    fake_nomad_binary: MagicMock,
+    typer_runner,
+) -> None:
+    """Verify --clean never purges a dead job that only shares the file's name."""
+    # Given a file that compiles to job ID web, and a dead job named web with another ID
+    job_files("web.hcl", "web")
+    unrelated = job_stub("web", job_id="unrelated", status="dead")
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(json=[to_payload(unrelated)])
+    fake_nomad_binary.compile_job.return_value = _WEB_BODY
+    httpx2_mock.post(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(json=to_payload(register_response()))
+
+    # When running the file with --clean
+    result = typer_runner.invoke(app, ["run", "web", "--clean", "--detach"])
+
+    # Then the file is deployed and nothing is purged
     assert result.exit_code == 0
     assert not any(call.request.method == "DELETE" for call in httpx2_mock.calls)
 
@@ -296,6 +320,27 @@ def _deploy_web(nomad: NomadBinary) -> Outcome:
             nomad=nomad,
         )
     )
+
+
+def test_deploy_one_watches_the_compiled_job_id(
+    httpx2_mock: respx.Router, fake_nomad_binary: MagicMock
+) -> None:
+    """Verify a job that sets its own ID is watched under that ID and reported by its label."""
+    # Given a compiled job whose ID differs from its file's label
+    fake_nomad_binary.compile_job.return_value = b'{"Job": {"ID": "web-prod"}}'
+    httpx2_mock.post(f"{NOMAD_TEST_ADDR}/v1/jobs").respond(
+        json=to_payload(register_response(job_modify_index=5))
+    )
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/job/web-prod/allocations").respond(json=[])
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/job/web-prod/deployments").respond(
+        json=[to_payload(deployment("web-prod", status="successful", create_index=5))]
+    )
+
+    # When deploying it
+    outcome = _deploy_web(fake_nomad_binary)
+
+    # Then the rollout is followed to success
+    assert (outcome.name, outcome.severity) == ("web", Severity.OK)
 
 
 def test_deploy_one_registers_compiled_job_and_keeps_warnings(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -10,23 +9,24 @@ from nclutils import pp
 from nclutils.fs import find_files
 
 from nd.constants import JOB_FILE_GLOBS
+from nd.hcl import find_job_block
 from nd.nomad.config import load_config_directories
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
     from pathlib import Path
 
-# A `job "name" {` block opener. The name may be an interpolation such as `${var.x}`:
-# such a file is still a job file, but its name cannot be selected.
-_JOB_BLOCK_RE = re.compile(r'^\s*job\s+"([^"]+)"\s*\{', re.MULTILINE)
+    from nd.nomad.models.job import JobListStub
 
 
 @dataclass(frozen=True)
 class JobFile:
-    """A discovered job file and the job names it declares."""
+    """A discovered job file and the job name it declares."""
 
     path: Path
-    job_names: list[str]
+    # The job block's label. None when it is computed, such as `${var.x}`, or unreadable, so the
+    # job cannot be selected by name.
+    job_name: str | None
 
 
 @dataclass(frozen=True)
@@ -40,40 +40,63 @@ class JobCandidate:
 def candidates_for(
     files: list[JobFile], exclude_names: AbstractSet[str] = frozenset()
 ) -> list[JobCandidate]:
-    """Flatten job files into one candidate per declared job name.
+    """Build one candidate per job file that declares a literal name.
 
     Names in ``exclude_names`` (e.g. jobs already running in the cluster) are
     omitted, so ``nd run`` can offer only not-running jobs while ``nd plan`` passes
-    no exclusions and gets every declared job.
+    no exclusions and gets every named job.
 
     Args:
-        files: Discovered job files and the job names each declares.
+        files: Discovered job files and the job name each declares.
         exclude_names: Job names to leave out of the result.
 
     Returns:
-        Flat list of candidates, one per included job name.
+        One candidate per included job file.
     """
     return [
-        JobCandidate(name=name, file=jf)
+        JobCandidate(name=jf.job_name, file=jf)
         for jf in files
-        for name in jf.job_names
-        if name not in exclude_names
+        if jf.job_name is not None and jf.job_name not in exclude_names
     ]
 
 
-def extract_job_names(text: str) -> list[str]:
-    """Return every literal ``job "<name>"`` in declaration order, deduplicated."""
-    names = (match.group(1) for match in _JOB_BLOCK_RE.finditer(text))
-    return list(dict.fromkeys(name for name in names if "${" not in name))
+@dataclass(frozen=True)
+class JobFileMatch:
+    """A job in the cluster paired with the local file that declares it."""
+
+    candidate: JobCandidate
+    job: JobListStub
 
 
-def is_job_file(text: str) -> bool:
-    """Return whether ``text`` contains a top-level Nomad ``job`` block.
+def match_jobs_to_files(*, jobs: list[JobListStub], files: list[JobFile]) -> list[JobFileMatch]:
+    """Pair cluster jobs with the files that declare them, by ID and then by name.
 
-    A ``.hcl``/``.nomad`` extension alone does not make a file a job spec, so callers
-    validate by content before treating a file as a job.
+    A job block's label is the job's ID and its name, but the block can set either one to
+    something else. An ID match wins, so a job never takes a file that belongs to another job.
+    A job that sets both cannot be matched.
+
+    Args:
+        jobs: Every job in the cluster, whatever its status. Leaving some out can match a file
+            to a job that only shares its name.
+        files: Discovered job files.
+
+    Returns:
+        list[JobFileMatch]: The matches, in file order, then in the order of `jobs`.
     """
-    return _JOB_BLOCK_RE.search(text) is not None
+    candidates = candidates_for(files)
+    declared_names = {candidate.name for candidate in candidates}
+    job_ids = {job.id for job in jobs}
+    jobs_by_declared_name: dict[str, list[JobListStub]] = {}
+    for job in jobs:
+        if job.id in declared_names:
+            jobs_by_declared_name.setdefault(job.id, []).append(job)
+        elif job.name not in job_ids:
+            jobs_by_declared_name.setdefault(job.name, []).append(job)
+    return [
+        JobFileMatch(candidate=candidate, job=job)
+        for candidate in candidates
+        for job in jobs_by_declared_name.get(candidate.name, [])
+    ]
 
 
 def find_spec_files(directories: list[Path]) -> list[Path]:
@@ -98,7 +121,7 @@ def find_spec_files(directories: list[Path]) -> list[Path]:
 
 
 def discover_job_files(directories: list[Path]) -> list[JobFile]:
-    """Find the job files in the given directories and read the job names each declares.
+    """Find the job files in the given directories and read the job name each declares.
 
     Args:
         directories: Directories to search for Nomad job files.
@@ -109,12 +132,14 @@ def discover_job_files(directories: list[Path]) -> list[JobFile]:
     files: list[JobFile] = []
     for path in find_spec_files(directories):
         try:
-            text = path.read_text(encoding="utf-8")
+            # utf-8-sig drops a byte-order mark when present
+            text = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as exc:
             pp.warning(f"Skipping {path}: expected a readable UTF-8 file ({exc})")
             continue
-        if is_job_file(text):
-            files.append(JobFile(path=path, job_names=extract_job_names(text)))
+        job_block = find_job_block(text)
+        if job_block is not None:
+            files.append(JobFile(path=path, job_name=job_block.name))
     return files
 
 

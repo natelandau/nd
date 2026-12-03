@@ -13,14 +13,25 @@ from nclutils import pp
 from nd.binary import NomadBinary, NomadBinaryError
 from nd.commands._common import VerboseOption, command_app, configure_verbosity, dry_run_option
 from nd.commands._deploy_failure import render_deploy_failure
-from nd.commands._lifecycle import deploy_outcome, is_service_job, task_lifecycle, watch_deploy
+from nd.commands._lifecycle import (
+    compiled_job_id,
+    deploy_outcome,
+    is_service_job,
+    task_lifecycle,
+    watch_deploy,
+)
 from nd.commands._orchestration import (
     Severity,
     confirm_jobs,
     request_all,
     run_outcome_rows,
 )
-from nd.jobfiles import candidates_for, discover_job_files, load_job_directories
+from nd.jobfiles import (
+    candidates_for,
+    discover_job_files,
+    load_job_directories,
+    match_jobs_to_files,
+)
 from nd.nodes import node_names_by_id
 from nd.nomad import NomadClient, NomadConfig
 from nd.nomad.errors import NomadError
@@ -30,28 +41,36 @@ from nd.ui.prompts import NAME_JOB_REMEDY, can_prompt
 
 if TYPE_CHECKING:
     from nd.commands._lifecycle import DeployOutcome
-    from nd.jobfiles import JobCandidate
+    from nd.jobfiles import JobCandidate, JobFileMatch
     from nd.ui.live_panel import PanelUpdate
 
 # The row label for a job whose rollout finished cleanly.
 _DONE_LABEL = "deployed"
 
 
-async def _cluster_job_states(client: NomadClient) -> tuple[set[str], set[str]]:
-    """Return the ``(running, dead)`` job-name sets from the cluster's job list.
+async def _dead_jobs_to_replace(
+    *, matches: list[JobFileMatch], nomad: NomadBinary
+) -> list[JobFileMatch]:
+    """Keep the dead jobs whose files deploy to the same job ID, so a purge hits no other job.
 
-    ``run`` needs both halves from one fetch: running names are excluded from the
-    deployable candidates, and dead names mark jobs a prior ``stop`` (without purge)
-    left behind, which the user may want garbage-collected before deploying fresh.
+    A match can rest on the name alone. A file that does not compile keeps no match, and the
+    deploy reports its error.
     """
-    jobs = await client.jobs.list()
-    running = {j.name for j in jobs if j.is_running}
-    dead = {j.name for j in jobs if j.status == "dead"}
-    return running, dead
+
+    async def is_same_job(match: JobFileMatch) -> bool:
+        try:
+            body = await nomad.compile_job(match.candidate.file.path)
+            return (compiled_job_id(body) or match.candidate.name) == match.job.id
+        except (NomadBinaryError, NomadError) as exc:
+            pp.debug(f"Not offering to purge {match.candidate.name}: {exc}")
+            return False
+
+    is_same = await asyncio.gather(*(is_same_job(match) for match in matches))
+    return [match for match, same in zip(matches, is_same, strict=True) if same]
 
 
 async def _maybe_purge_dead(
-    client: NomadClient, dead_targets: list[JobCandidate], *, clean: bool
+    client: NomadClient, dead_targets: list[JobFileMatch], *, clean: bool
 ) -> None:
     """Garbage-collect dead jobs among the selected targets before deploying fresh.
 
@@ -66,26 +85,27 @@ async def _maybe_purge_dead(
     if not dead_targets:
         return
 
-    names = [t.name for t in dead_targets]
+    names = [target.candidate.name for target in dead_targets]
     if not clean:
         if not can_prompt():
             return
         if not await confirm_jobs(names, verb="Purge dead", remedy="pass --clean"):
             return
 
-    async def purge_one(name: str) -> None:
+    async def purge_one(target: JobFileMatch) -> None:
+        name = target.candidate.name
         try:
-            await client.jobs.stop(name, purge=True)
+            await client.jobs.stop(target.job.id, purge=True)
         except NomadError as exc:
             pp.warning(f"Could not purge dead job {name}", details=[str(exc)])
         else:
             pp.info(f"Purged dead job {name}")
 
     # Purges are independent per job, so fan them out and let each report itself.
-    await asyncio.gather(*(purge_one(name) for name in names))
+    await asyncio.gather(*(purge_one(target) for target in dead_targets))
 
 
-def _report_dry_run(targets: list[JobCandidate], *, dead: set[str], clean: bool) -> None:
+def _report_dry_run(targets: list[JobCandidate], *, dead: set[JobCandidate], clean: bool) -> None:
     """Print what a real run would do for each target, calling out dead-job purges.
 
     A target already present as a dead job is only purged on a real run when ``clean``
@@ -93,9 +113,9 @@ def _report_dry_run(targets: list[JobCandidate], *, dead: set[str], clean: bool)
     "an interactive run" rather than promising a prompt a non-interactive run never shows.
     """
     for c in targets:
-        if c.name in dead and clean:
+        if c in dead and clean:
             pp.dryrun(f"would purge dead job {c.name}, then run {c.name} ({c.file.path})")
-        elif c.name in dead:
+        elif c in dead:
             pp.dryrun(
                 f"would run {c.name} ({c.file.path}) on top of a dead job "
                 "(an interactive run offers to purge it)"
@@ -161,7 +181,10 @@ async def _run(*, job_arg: str | None, detach: bool, dry_run: bool, clean: bool)
     files = discover_job_files(load_job_directories())
     config = NomadConfig.resolve()
     async with NomadClient(config) as client:
-        running, dead = await _cluster_job_states(client)
+        matches = match_jobs_to_files(jobs=await client.jobs.list(), files=files)
+        running = {match.candidate.name for match in matches if match.job.is_running}
+        # A stop without purge leaves these behind, and the user may want them purged first
+        dead_matches = [match for match in matches if match.job.status == "dead"]
         candidates = candidates_for(files, exclude_names=running)
         if not candidates:
             pp.info("No deployable job files (all known jobs are already running).")
@@ -184,11 +207,15 @@ async def _run(*, job_arg: str | None, detach: bool, dry_run: bool, clean: bool)
             pp.error(str(exc))
             return 1
 
+        dead_matches = await _dead_jobs_to_replace(
+            matches=[match for match in dead_matches if match.candidate in targets], nomad=nomad
+        )
         if dry_run:
+            dead = {match.candidate for match in dead_matches}
             _report_dry_run(targets, dead=dead, clean=clean)
             return 0
 
-        await _maybe_purge_dead(client, [t for t in targets if t.name in dead], clean=clean)
+        await _maybe_purge_dead(client, dead_matches, clean=clean)
 
         if detach:
             return await _register_detached(client, targets, nomad)
@@ -263,7 +290,7 @@ async def _deploy_one(
         resp = await client.jobs.register(body)
         outcome = await watch_deploy(
             client,
-            candidate.name,
+            compiled_job_id(body) or candidate.name,
             node_names=node_names,
             lifecycle=lifecycle,
             update=update,
@@ -272,7 +299,7 @@ async def _deploy_one(
             since_index=resp.job_modify_index,
         )
         # Attach any register warnings so they are reported after the panel closes.
-        return replace(outcome, warnings=resp.warnings)
+        return replace(outcome, name=candidate.name, warnings=resp.warnings)
     except (NomadBinaryError, NomadError) as exc:
         return deploy_outcome(
             candidate.name, Severity.FAIL, done_label=_DONE_LABEL, detail=str(exc)

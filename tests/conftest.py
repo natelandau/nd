@@ -126,8 +126,8 @@ def _configure_directory(section: str, directory: Path) -> None:
 def job_files(tmp_path: Path) -> Callable[..., Path]:
     """Configure a job directory in the nd config and return a writer for job files in it.
 
-    Call the writer as `write("web.hcl", "web", "worker")` to create a file defining those
-    jobs; it returns the file's path.
+    Call the writer as `write("web.hcl", "web")` to create a file defining that job; it returns
+    the file's path.
 
     Returns:
         Callable[..., Path]: The job-file writer.
@@ -136,9 +136,9 @@ def job_files(tmp_path: Path) -> Callable[..., Path]:
     directory.mkdir()
     _configure_directory("jobs", directory)
 
-    def _write(filename: str, *job_names: str) -> Path:
+    def _write(filename: str, job_name: str) -> Path:
         path = directory / filename
-        path.write_text("".join(f'job "{name}" {{\n}}\n' for name in job_names), encoding="utf-8")
+        path.write_text(f'job "{job_name}" {{\n}}\n', encoding="utf-8")
         return path
 
     return _write
