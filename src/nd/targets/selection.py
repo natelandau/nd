@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 import typer
 from nclutils import pp
@@ -107,9 +107,38 @@ async def select_targets[T](
     if targets is None:
         raise typer.Exit(0)
     if not targets:
-        pp.error(f"No {miss_noun} matching '{name_arg}'")
-        raise typer.Exit(1)
+        _exit_without_match(name_arg, miss_noun=miss_noun)
     return targets
+
+
+def match_targets[T](
+    items: list[T], name_arg: str, *, name_of: Callable[[T], str], miss_noun: str
+) -> list[T]:
+    """Resolve a name to every item it matches, for a command that must not prompt.
+
+    The non-prompting sibling of ``select_targets``, with the same report of a miss.
+
+    Args:
+        items: Every item the command could show.
+        name_arg: The name substring the user typed.
+        name_of: The name that ``name_arg`` is matched against.
+        miss_noun: What the items are, for the ``No <miss_noun> matching '<name>'`` error.
+
+    Returns:
+        list[T]: The matching items, never empty.
+
+    Raises:
+        typer.Exit: With code 1 after reporting that ``name_arg`` matched no item.
+    """
+    matches = resolve_targets(items, name_arg, name_of=name_of).candidates
+    if not matches:
+        _exit_without_match(name_arg, miss_noun=miss_noun)
+    return matches
+
+
+def _exit_without_match(name_arg: str | None, *, miss_noun: str) -> NoReturn:
+    pp.error(f"No {miss_noun} matching '{name_arg}'")
+    raise typer.Exit(1)
 
 
 def job_file_label(name: str, path: Path) -> str:

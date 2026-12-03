@@ -41,6 +41,8 @@ class ListRow:
     cluster_status: str
     # Nomad job ID for the web UI link, or None when the job is not deployed.
     link_id: str | None
+    # The deployed job's namespace, or None when the job is not deployed.
+    namespace: str | None
 
 
 class ListJsonRow(msgspec.Struct, frozen=True, kw_only=True):
@@ -95,6 +97,7 @@ def build_rows(
                 path=str(jf.path),
                 cluster_status=job.status if job else NOT_DEPLOYED,
                 link_id=job.id if job else None,
+                namespace=job.namespace if job else None,
             )
         )
     return sorted(rows, key=lambda r: r.job_name or "")
@@ -109,7 +112,11 @@ def _render(rows: list[ListRow], ui_base: str) -> None:
     table = status_table("JOB", "STATUS", "FILE")
     for row in rows:
         label = row.job_name or "?"
-        name = web.job(row.link_id, label) if row.link_id else untrusted_markup(label)
+        name = (
+            web.job(job_id=row.link_id, label=label, namespace=row.namespace)
+            if row.link_id
+            else untrusted_markup(label)
+        )
         # "not deployed" is not a Nomad status, so style it muted rather than via status_cell.
         cell = (
             status_cell(row.cluster_status)

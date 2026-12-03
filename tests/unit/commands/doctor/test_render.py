@@ -46,7 +46,7 @@ def test_render_findings_puts_each_finding_on_one_line_at_80_columns() -> None:
     console = capture_output(width=80)
 
     # When rendering typical findings
-    render_findings(_FINDINGS, file_paths=_FILES, ui=WebUi(NOMAD_TEST_ADDR))
+    render_findings(_FINDINGS, file_paths=_FILES, namespaces={}, ui=WebUi(NOMAD_TEST_ADDR))
 
     # Then each finding's subject, detail, and file share one line, and nothing is cut off
     lines = console.export_text().splitlines()
@@ -68,11 +68,16 @@ def test_render_findings_links_job_to_ui_and_file_to_path() -> None:
     console = capture_output(width=120)
 
     # When rendering it
-    render_findings(_FINDINGS[:1], file_paths=_FILES, ui=WebUi(NOMAD_TEST_ADDR))
+    render_findings(
+        _FINDINGS[:1],
+        file_paths=_FILES,
+        namespaces={"audiobookshelf": "media"},
+        ui=WebUi(NOMAD_TEST_ADDR),
+    )
 
     # Then the output carries terminal hyperlinks to both
     styled = console.export_text(styles=True)
-    assert f"{NOMAD_TEST_ADDR}/ui/jobs/audiobookshelf" in styled
+    assert f"{NOMAD_TEST_ADDR}/ui/jobs/audiobookshelf@media" in styled
     assert _FILES["audiobookshelf"].as_uri() in styled
 
 
@@ -82,7 +87,7 @@ def test_render_findings_with_none_reports_success() -> None:
     console = capture_output()
 
     # When rendering them
-    render_findings([], file_paths={}, ui=WebUi(NOMAD_TEST_ADDR))
+    render_findings([], file_paths={}, namespaces={}, ui=WebUi(NOMAD_TEST_ADDR))
 
     # Then the output says so
     assert NO_FINDINGS_MESSAGE in console.export_text()
@@ -101,7 +106,7 @@ def test_render_findings_names_child_job_once() -> None:
     )
 
     # When rendering it
-    render_findings([finding], file_paths={}, ui=WebUi(NOMAD_TEST_ADDR))
+    render_findings([finding], file_paths={}, namespaces={}, ui=WebUi(NOMAD_TEST_ADDR))
 
     # Then the subject carries no group or task suffix
     assert TASK_SEPARATOR not in console.export_text()
@@ -121,7 +126,7 @@ def test_render_findings_strips_terminal_controls() -> None:
     )
 
     # When rendering them
-    render_findings([finding], file_paths={}, ui=WebUi(NOMAD_TEST_ADDR))
+    render_findings([finding], file_paths={}, namespaces={}, ui=WebUi(NOMAD_TEST_ADDR))
 
     # Then only the plain text is printed, in all three columns
     output = console.export_text()

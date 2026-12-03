@@ -72,7 +72,7 @@ def _memory_summary(host: HostUsage) -> str | None:
 
 
 def _job_cell(task: TaskUsage, web: WebUi) -> str:
-    job = web.job(task.job_id, task.job_name)
+    job = web.job(job_id=task.job_id, label=task.job_name, namespace=task.namespace)
     # A job with one task usually names the task after the job; repeating it wraps the cell
     cell = job if task.task == task.job_name else f"{job} / {text.untrusted_markup(task.task)}"
     if task.show_alloc:

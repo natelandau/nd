@@ -19,6 +19,7 @@ from nd.targets.alloc_target import (
 from nd.targets.selection import (
     TargetResolution,
     job_file_label,
+    match_targets,
     pick_single,
     resolve_targets,
     select_candidates,
@@ -32,6 +33,7 @@ __all__ = [
     "SelectionError",
     "TargetResolution",
     "job_file_label",
+    "match_targets",
     "pick_single",
     "resolve_alloc_task",
     "resolve_allocation",

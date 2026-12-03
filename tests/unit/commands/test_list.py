@@ -54,13 +54,16 @@ def test_build_rows_sets_link_id_for_deployed_jobs() -> None:
         JobFile(path=Path("/j/web.hcl"), job_name="web"),
         JobFile(path=Path("/j/new.hcl"), job_name="new"),
     ]
-    jobs = [job_stub("web", job_id="web-prod")]
+    jobs = [job_stub("web", job_id="web-prod", namespace="apps")]
 
     # When building rows
     rows = build_rows(files, jobs)
 
-    # Then the deployed row links by Nomad ID; the not-deployed row has no link
-    assert {r.job_name: r.link_id for r in rows} == {"web": "web-prod", "new": None}
+    # Then the deployed row links by Nomad ID and namespace; the not-deployed row has no link
+    assert {r.job_name: (r.link_id, r.namespace) for r in rows} == {
+        "web": ("web-prod", "apps"),
+        "new": (None, None),
+    }
 
 
 def test_build_rows_surfaces_unresolved_job_name() -> None:

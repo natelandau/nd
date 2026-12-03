@@ -104,7 +104,7 @@ def _host_panel(host: HostPanel, web: WebUi, now_s: float) -> Panel:
         body: RenderableType = _table("JOB", "TYPE", "STATUS", "UPTIME")
         for row in host.jobs:
             body.add_row(
-                web.job(row.job_id, row.name),
+                web.job(job_id=row.job_id, label=row.name, namespace=row.namespace),
                 row.job_type,
                 status_cell(row.status),
                 fmt_uptime(row.run_start_ns, now_s),
@@ -264,7 +264,7 @@ def _jobs_panel(report: StatusReport) -> Panel:
     for job in report.jobs:
         nodes = report.job_nodes.get(job.id, [])
         status = report.job_statuses[job.id]
-        name = web.job(job.id, job.name)
+        name = web.job(job_id=job.id, label=job.name, namespace=job.namespace)
         # Tint a degraded job's name to match its status cell so the problem row reads as one unit.
         if status == "degraded":
             name = f"[{status_style(status)}]{name}[/]"
