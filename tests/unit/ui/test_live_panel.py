@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from nclutils import pp
 from rich.console import Console
 
+from nd.commands._lifecycle import phase_text
+from nd.ui.alloc_rows import alloc_children
 from nd.ui.live_panel import (
     LiveChild,
     LiveRow,
+    PanelUpdate,
     _build_panel,
     _last_siblings,
     finish_row,
     run_live_panel,
 )
 from nd.ui.styles import OUTCOME_GLYPH
+from tests.builders import alloc_stub, task_state
+from tests.helpers import capture_output
 
 
 def test_run_live_panel_runs_all_workers() -> None:
@@ -190,3 +196,51 @@ def test_build_panel_shows_running_and_finished_rows() -> None:
     assert "linkding" in text
     assert "waiting on: cleanup" in text
     assert "✓" in text
+
+
+def test_build_panel_shows_markup_in_names_literally() -> None:
+    """Verify brackets in job, node, and task names print as text instead of raising."""
+    # Given a job, node, and running task whose names look like Rich markup
+    allocs = [alloc_stub(task_states={"task[/b]": task_state("running")})]
+    row = LiveRow(
+        label="job[/b]",
+        phase=phase_text(allocs, pending=1),
+        started_at=0.0,
+        children=alloc_children(allocs=allocs, node_names={"n1": "node[/b]"}, lifecycle=None),
+    )
+    console = capture_output()
+
+    # When rendering the panel
+    console.print(_build_panel([row], title="Stopping", now=1.0))
+
+    # Then every name shows with its brackets
+    text = console.export_text()
+    assert "job[/b]" in text
+    assert "node[/b]" in text
+    assert text.count("task[/b]") == 2
+
+
+def test_run_live_panel_prints_every_row_when_interrupted() -> None:
+    """Verify a panel that stops early still prints the rows a short terminal could not show."""
+    # Given more jobs than terminal lines and a worker that is cancelled, as Ctrl-C does
+    console = capture_output(width=80, height=10)
+    rows = [LiveRow(label=f"job{i:02}", phase="deploying", started_at=0.0) for i in range(20)]
+
+    async def cancelled_worker(_row: LiveRow, _update: PanelUpdate) -> None:
+        raise asyncio.CancelledError
+
+    # When running the panel
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            run_live_panel(
+                rows,
+                cancelled_worker,
+                running_title="Updating",
+                final_title=lambda _: "Updated",
+                clock=lambda: 1.0,
+            )
+        )
+
+    # Then the last panel lists every job
+    text = console.export_text()
+    assert all(f"job{i:02}" in text for i in range(20))

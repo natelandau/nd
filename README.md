@@ -174,6 +174,24 @@ nd run web          # runs the job whose name contains "web" (prompts if several
 nd stop             # prompts you to choose from all running jobs
 ```
 
+### Scrolling live views
+
+`nd status --usage --watch` fills the terminal. The progress panel of `nd run`,
+`nd update`, and `nd stop` fills the terminal only if the panel is too tall to fit.
+Use these keys to scroll a view that fills the terminal:
+
+| Key                             | Moves to                  |
+| ------------------------------- | ------------------------- |
+| Up and Down, or `k` and `j`     | The previous or next line |
+| PgUp and PgDn, or `b` and Space | The previous or next page |
+| Home and End, or `g` and `G`    | The top or the end        |
+
+When the view ends, or when you press Ctrl-C, `nd` prints the full view in your
+terminal.
+
+> **CAUTION:** Do not press Ctrl-C while `nd update` drains a job. `nd` stops before it
+> registers the job again, and the job stays down until you run `nd run`.
+
 ### Previewing before you act
 
 Lifecycle commands accept `--dry-run` (`-n`) to report their targets without

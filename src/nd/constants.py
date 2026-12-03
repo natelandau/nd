@@ -97,6 +97,8 @@ NOMAD_DEFAULT_MEMORY_MB = 300
 
 # --- Usage view ------------------------------------------------------------------------
 USAGE_WATCH_INTERVAL_SECONDS = 3.0
+# Time between frames of an animated live view, and between checks for a resized terminal.
+LIVE_FRAME_INTERVAL_SECONDS = 1 / 12
 # Share of a limit in use at which a meter turns yellow, then red.
 USAGE_WARN_FRACTION = 0.80
 USAGE_CRITICAL_FRACTION = 0.95

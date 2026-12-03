@@ -44,11 +44,13 @@ Discovered from directories in `$XDG_CONFIG_HOME/nd/config.toml`. Both kinds sha
 
 - All output through `from nclutils import pp`. No `print()` and no `rich.Console()` in `src/`. Exception: a `--json` document goes to stdout through `nd.ui.json_output.print_json`; pass `json_output=` to `configure_verbosity` so `pp` writes to stderr.
 - `pp.step(...)` (context manager, `s.sub(...)`), `pp.success/info/debug/trace/dryrun/warning/error`. `debug` shows at `-v`, `trace` at `-vv`. `warning`/`error` go to stderr and take `details=[...]`.
+- Cluster text in a `pp` message: `text.strip_terminal_controls`, not `untrusted_markup`. `pp` escapes strings itself unless passed `markup=True`.
 - Tables and panels: `pp.console().print(...)`.
+- Live views: `ScrollingLive` (`ui/scrolling_live.py`), not `rich.live.Live`, which cuts off content taller than the terminal. Pass `animated=True` for spinners or content that changes in place. `live_panel.run_rows` already uses it.
 - Layout, so every command reads as one product (see `commands/status/render.py`, `commands/doctor/render.py`):
     - One `titled_panel` per kind of item, holding a `status_table`. Uppercase column headers named for the data (`IMAGE`, `SERVICE`, `FIX`), not generic (`DETAIL`).
     - One line per item at 80 columns, with no wrapping and no `…` truncation. Shorten values (drop a registry host, a repeated job name) before adding a column. Pass `status_table(..., overflow="fold")` so a rare long value wraps instead of truncating.
-    - Link the visible text: jobs and nodes with `WebUi.job`/`WebUi.node` (pass the plain label; they escape it and encode the ID, so do not pre-escape), local files with `links.file_link`. No separate "UI" label. Other cluster-supplied text goes through `text.untrusted_markup`.
+    - Link the visible text: jobs and nodes with `WebUi.job`/`WebUi.node` (pass the plain label; they escape it and encode the ID, so do not pre-escape), local files with `links.file_link`. No separate "UI" label. Other cluster-supplied text in a table, panel, or `LiveRow.phase`/`LiveChild` cell goes through `text.untrusted_markup`.
     - Glyphs and status colors from `ui/styles.py`.
 - `nclutils` API reference: the `natelandau-nclutils:nclutils` skill. Never patch `nclutils`; ask the user for a change to it.
 
@@ -71,7 +73,7 @@ Match the existing commands: optional `NAME` substring argument and `--dry-run /
 
 - `tests/unit/` mirrors `src/nd/`.
 - Invoke CLI commands with the `typer_runner` fixture, not `typer.testing.CliRunner`. Typer colors output when `GITHUB_ACTIONS`/`FORCE_COLOR` is set, and only `typer_runner` strips the ANSI, so raw substring asserts pass locally and fail in CI.
-- Assert on `exit_code`; `pp` output is not reliably captured. For an expected exit 1, also assert the exception type (`isinstance(result.exception, SystemExit)` for `typer.Exit`, or `SelectionError`/`PromptUnavailableError`): the runner turns any exception into exit 1, including respx's error for an unmocked request, which `httpx2_mock.calls` does not record. To assert rendered output, call `capture_output()` from `tests/helpers.py` and read the returned console's `export_text()`.
+- Assert on `exit_code`; `pp` output is not reliably captured. For an expected exit 1, also assert the exception type (`isinstance(result.exception, SystemExit)` for `typer.Exit`, or `SelectionError`/`PromptUnavailableError`): the runner turns any exception into exit 1, including respx's error for an unmocked request, which `httpx2_mock.calls` does not record. To assert rendered output, call `capture_output()` from `tests/helpers.py` (`height=` for a short terminal) and read the returned console's `export_text()`.
 - Autouse fixtures in `tests/conftest.py` give each test a fresh `pp` emitter, fail any real DNS lookup or socket connection, and hide the `nomad` binary, so an unmocked request or `NomadBinary.create` fails instead of reaching a real cluster.
 - Fixtures in `tests/conftest.py` (prefer them over patching module internals):
     - `nomad_env`: sets `NOMAD_ADDR` to `NOMAD_TEST_ADDR` for code that calls `NomadConfig.resolve()`.
