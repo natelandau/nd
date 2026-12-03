@@ -1,3 +1,17 @@
+## v0.9.0 (2026-12-03)
+
+### Feat
+
+- **status**: show the details of one job by name (#29)
+- **ui**: scroll live views taller than the terminal (#26)
+- **status**: add a live CPU and memory usage view (#24)
+- **logs**: follow every task of a job in one view (#23)
+
+### Fix
+
+- **jobs**: find and match job files the way Nomad does (#28)
+- **update**: start stopped jobs again after Ctrl-C (#27)
+
 ## v0.8.0 (2026-11-26)
 
 ### Feat
