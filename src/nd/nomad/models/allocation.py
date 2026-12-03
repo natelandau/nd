@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 
 import msgspec
 
-from nd.constants import FAILED_ALLOC_STATUSES, TASK_RUNNING_STATE, TERMINAL_ALLOC_STATUSES
+from nd.constants import (
+    FAILED_ALLOC_STATUSES,
+    TASK_DEAD_STATE,
+    TASK_RUNNING_STATE,
+    TERMINAL_ALLOC_STATUSES,
+)
 from nd.nomad.models import NomadModel
 from nd.nomad.models.stats import AllocatedResources  # noqa: TC001  msgspec resolves field types at runtime
 
@@ -57,6 +62,16 @@ class TaskState(NomadModel, frozen=True, kw_only=True):
         Use this to anchor a task's run time.
         """
         return _rfc3339_to_ns(self.started_at)
+
+    @property
+    def has_run(self) -> bool:
+        """Whether the task has output to read: it runs, or it is dead after it ran.
+
+        False for a pending task, or a dead one that never started.
+        """
+        return self.state == TASK_RUNNING_STATE or (
+            self.state == TASK_DEAD_STATE and self.started_at_ns > 0
+        )
 
     @property
     def last_restart_ns(self) -> int:

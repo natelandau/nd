@@ -21,7 +21,6 @@ from nd.constants import (
     LOGS_RECONNECT_DELAYS_SECONDS,
     LOGS_WATCH_WAIT_SECONDS,
     TASK_DEAD_STATE,
-    TASK_RUNNING_STATE,
 )
 from nd.nomad import NomadDecodeError, NomadError
 from nd.ui.text import strip_terminal_controls
@@ -32,25 +31,11 @@ if TYPE_CHECKING:
     from nd.commands.logs.lines import LineFilter, PrefixFormatter
     from nd.commands.logs.stream import QueueItem
     from nd.nomad import NomadClient
-    from nd.nomad.models.allocation import AllocListStub, TaskState
+    from nd.nomad.models.allocation import AllocListStub
 
 # An allocation ID and a task name
 type TaskKey = tuple[str, str]
 WATCH_FAILED_WARNING = "Cannot watch job {job} for task state"
-
-
-def task_has_run(state: TaskState) -> bool:
-    """Say whether a task has output to read: it runs, or it is dead after it ran.
-
-    Args:
-        state: The task's state.
-
-    Returns:
-        bool: False for a pending task, or a dead one that never started.
-    """
-    return state.state == TASK_RUNNING_STATE or (
-        state.state == TASK_DEAD_STATE and bool(state.started_at)
-    )
 
 
 def task_has_ended(alloc: AllocListStub | None, task: str) -> bool:

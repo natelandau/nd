@@ -10,6 +10,7 @@ from nd.nomad.errors import (
     NomadDecodeError,
     NomadError,
     NomadHTTPError,
+    NomadLogNotFoundError,
     NomadNotFoundError,
     NomadServerError,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "NomadDecodeError",
     "NomadError",
     "NomadHTTPError",
+    "NomadLogNotFoundError",
     "NomadNotFoundError",
     "NomadServerError",
 ]

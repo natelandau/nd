@@ -166,6 +166,12 @@ def test_plan_initial(statuses, max_failed, expected_follow, expected_failed):
         ),
         pytest.param({"post": task_state("dead")}, None, [], id="dead-never-started"),
         pytest.param(
+            {"post": task_state("dead", started_at="0001-01-01T00:00:00Z")},
+            None,
+            [],
+            id="dead-zero-start-time",
+        ),
+        pytest.param(
             {"proxy": task_state("running"), "app": task_state("running")},
             None,
             ["app", "proxy"],

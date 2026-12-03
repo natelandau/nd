@@ -1,9 +1,12 @@
 """Tests for resource usage models."""
 
+import json
+
 import pytest
 
 from nd.nomad.models import decode_json
 from nd.nomad.models.stats import (
+    AllocatedResources,
     AllocResourceUsage,
     HostStats,
     MemoryStats,
@@ -89,3 +92,109 @@ def test_stats_models_decode_explicit_null_nested_structs(model, data, read_fiel
 
     # Then every nested field is None
     assert all(value is None for value in read_field(decoded))
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param(
+            {
+                "Shared": {
+                    "Ports": [{"Label": "web", "Value": 23691, "To": 8080, "HostIP": "192.0.2.91"}]
+                }
+            },
+            [("web", 23691, "192.0.2.91")],
+            id="group-ports",
+        ),
+        pytest.param(
+            {
+                "Tasks": {
+                    "app": {
+                        "Networks": [
+                            {
+                                "IP": "10.0.0.2",
+                                "ReservedPorts": [{"Label": "dns", "Value": 53}],
+                                "DynamicPorts": [{"Label": "web", "Value": 20001}],
+                            }
+                        ]
+                    }
+                }
+            },
+            [("dns", 53, "10.0.0.2"), ("web", 20001, "10.0.0.2")],
+            id="task-ports",
+        ),
+        pytest.param(
+            {
+                "Shared": {"Ports": [{"Label": "g", "Value": 1, "HostIP": "10.0.0.9"}]},
+                "Tasks": {
+                    "app": {
+                        "Networks": [
+                            {"IP": "10.0.0.2", "DynamicPorts": [{"Label": "t", "Value": 2}]}
+                        ]
+                    }
+                },
+            },
+            [("g", 1, "10.0.0.9"), ("t", 2, "10.0.0.2")],
+            id="shared-first",
+        ),
+        pytest.param(
+            {
+                "Tasks": {
+                    "web": {
+                        "Networks": [
+                            {
+                                "IP": "192.0.2.2",
+                                "DynamicPorts": [{"Label": "web-dynamic", "Value": 20001}],
+                                "ReservedPorts": [{"Label": "web-reserved", "Value": 80}],
+                            }
+                        ]
+                    },
+                    "dns": {
+                        "Networks": [
+                            {
+                                "IP": "192.0.2.3",
+                                "DynamicPorts": [{"Label": "dns-dynamic", "Value": 20002}],
+                                "ReservedPorts": [{"Label": "dns-reserved", "Value": 53}],
+                            }
+                        ]
+                    },
+                }
+            },
+            [
+                ("web-reserved", 80, "192.0.2.2"),
+                ("web-dynamic", 20001, "192.0.2.2"),
+                ("dns-reserved", 53, "192.0.2.3"),
+                ("dns-dynamic", 20002, "192.0.2.3"),
+            ],
+            id="several-tasks",
+        ),
+        pytest.param({"Shared": {"Ports": None}, "Tasks": None}, [], id="null-ports"),
+        pytest.param(
+            {
+                "Tasks": {
+                    "app": {
+                        "Networks": [
+                            {"IP": "10.0.0.2", "ReservedPorts": None, "DynamicPorts": None}
+                        ]
+                    }
+                }
+            },
+            [],
+            id="null-task-port-lists",
+        ),
+        pytest.param({"Tasks": {"app": {"Networks": None}}}, [], id="null-networks"),
+        pytest.param({"Shared": None}, [], id="null-shared"),
+    ],
+)
+def test_allocated_resources_ports(
+    payload: dict[str, object], expected: list[tuple[str, int, str]]
+):
+    """Verify ports lists shared ports first, then task ports on their network IP, and reads nulls as empty."""
+    # Given allocated resources decoded from the payload
+    resources = decode_json(json.dumps(payload).encode(), AllocatedResources)
+
+    # When reading the ports
+    ports = [(port.label, port.value, port.host_ip) for port in resources.ports]
+
+    # Then they match the expected order and host IPs
+    assert ports == expected
