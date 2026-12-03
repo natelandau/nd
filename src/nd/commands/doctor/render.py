@@ -6,13 +6,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from nclutils import pp
-from rich.markup import escape
 
 from nd.commands.doctor.findings import Finding, FindingSeverity
 from nd.constants import DOCTOR_RESTART_WINDOW_SECONDS
 from nd.ui.links import file_link
 from nd.ui.panels import status_table, titled_panel
 from nd.ui.styles import OUTCOME_GLYPH, muted
+from nd.ui.text import untrusted_markup
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -78,7 +78,7 @@ _CHECK_DISPLAY: dict[str, _CheckDisplay] = {
 def _subject(finding: Finding, ui: WebUi) -> str:
     """Name what the finding is about: the linked job, plus its group or task when that differs."""
     if not finding.job_id or not finding.job_name:
-        return escape(finding.target.split(":", maxsplit=1)[-1])
+        return untrusted_markup(finding.target.split(":", maxsplit=1)[-1])
     name = ui.job(finding.job_id, finding.job_name)
     # Job names can hold slashes (periodic and dispatched children), so strip the name
     # before splitting off the innermost group or task.
@@ -86,13 +86,13 @@ def _subject(finding: Finding, ui: WebUi) -> str:
     if not below_job:
         return name
     tail = below_job.rsplit("/", maxsplit=1)[-1]
-    return f"{name} {muted(TASK_SEPARATOR)} {escape(tail)}"
+    return f"{name} {muted(TASK_SEPARATOR)} {untrusted_markup(tail)}"
 
 
 def _file(finding: Finding, file_paths: dict[str, Path]) -> str:
     """Show the job file's name, linked to the full path."""
-    path = file_paths.get(finding.job_name or "")
-    return muted(file_link(path, escape(path.name))) if path else ""
+    path = file_paths.get(finding.job_id or "")
+    return muted(file_link(path, untrusted_markup(path.name))) if path else ""
 
 
 def _check_panel(findings: list[Finding], *, file_paths: dict[str, Path], ui: WebUi) -> Panel:
@@ -105,9 +105,9 @@ def _check_panel(findings: list[Finding], *, file_paths: dict[str, Path], ui: We
     if any(f.job_name for f in findings):
         columns.append(("FILE", lambda f: _file(f, file_paths)))
     if any(f.problem for f in findings):
-        columns.append((display.detail_header, lambda f: escape(f.problem)))
+        columns.append((display.detail_header, lambda f: untrusted_markup(f.problem)))
     if any(f.fix_hint for f in findings):
-        columns.append(("FIX", lambda f: escape(f.fix_hint or "")))
+        columns.append(("FIX", lambda f: untrusted_markup(f.fix_hint or "")))
 
     table = status_table(*(header for header, _ in columns), overflow="fold")
     for finding in findings:
@@ -133,7 +133,7 @@ def render_findings(findings: list[Finding], *, file_paths: dict[str, Path], ui:
 
     Args:
         findings: The findings to show, worst first; each check's findings stay together.
-        file_paths: Local job file for each job name.
+        file_paths: Local job file for each job ID.
         ui: Link builder for the Nomad web UI.
     """
     if not findings:

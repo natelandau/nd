@@ -105,3 +105,25 @@ def test_render_findings_names_child_job_once() -> None:
 
     # Then the subject carries no group or task suffix
     assert TASK_SEPARATOR not in console.export_text()
+
+
+def test_render_findings_strips_terminal_controls() -> None:
+    """Verify an escape sequence in cluster text does not reach the terminal."""
+    # Given findings whose target, problem, and fix hold an escape sequence
+    console = capture_output(width=120)
+    unsafe = "a\x1b]52;c;eA==\x07b"
+    finding = Finding(
+        check="unused-volume",
+        severity=FindingSeverity.INFO,
+        target=f"volume:{unsafe}",
+        problem=unsafe,
+        fix_hint=unsafe,
+    )
+
+    # When rendering them
+    render_findings([finding], file_paths={}, ui=WebUi(NOMAD_TEST_ADDR))
+
+    # Then only the plain text is printed, in all three columns
+    output = console.export_text()
+    assert output.count("ab") == 3
+    assert "\x1b]52" not in output

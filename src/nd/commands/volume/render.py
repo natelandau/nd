@@ -11,7 +11,7 @@ from rich.tree import Tree
 from nd.commands.volume.report import ALREADY_REGISTERED_REASON, OutcomeKind
 from nd.nodes import node_label
 from nd.ui.panels import status_table, titled_panel
-from nd.ui.text import plural
+from nd.ui.text import plural, untrusted_markup
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -39,7 +39,7 @@ def _print_grouped_leaves(leaves: list[tuple[str, str]], *, verb: str) -> None:
     """
     trees: dict[str, Tree] = {}
     for volume, leaf in leaves:
-        trees.setdefault(volume, Tree(f"[bold]{volume}[/]")).add(leaf)
+        trees.setdefault(volume, Tree(f"[bold]{untrusted_markup(volume)}[/]")).add(leaf)
     if not trees:
         return
     body: list[RenderableType] = []
@@ -64,8 +64,8 @@ def render_list(rows: list[VolumeRow]) -> None:
     table = status_table("VOLUME", "REGISTERED", "NODES")
     for row in rows:
         state = "[green]✓ registered[/]" if row.registered else "[dim]• not registered[/]"
-        nodes = ", ".join(row.nodes) if row.nodes else "[dim]-[/]"
-        table.add_row(row.name, state, nodes)
+        nodes = untrusted_markup(", ".join(row.nodes)) if row.nodes else "[dim]-[/]"
+        table.add_row(untrusted_markup(row.name), state, nodes)
     pp.console().print(titled_panel(table, "Host volumes"))
 
 
@@ -79,15 +79,16 @@ def _registration_leaf(reg: Registration, outcome: Outcome | None) -> str:
     Returns:
         str: A Rich markup string for use as a tree leaf label.
     """
+    node_name = untrusted_markup(reg.node_name)
     if outcome is None:
         if reg.reason == ALREADY_REGISTERED_REASON:
-            return f"[dim]• already registered on {reg.node_name}[/]"
-        return f"[yellow]- skipped on {reg.node_name}: {reg.reason}[/]"
+            return f"[dim]• already registered on {node_name}[/]"
+        return f"[yellow]- skipped on {node_name}: {untrusted_markup(reg.reason)}[/]"
     if outcome.kind is OutcomeKind.DONE:
-        return f"[green]✓ registered on {reg.node_name} at {reg.host_path}[/]"
+        return f"[green]✓ registered on {node_name} at {untrusted_markup(str(reg.host_path))}[/]"
     if outcome.kind is OutcomeKind.DRY_RUN:
-        return f"[cyan]→ would register on {reg.node_name} at {reg.host_path}[/]"
-    return f"[red]✗ failed on {reg.node_name}: {outcome.error}[/]"
+        return f"[cyan]→ would register on {node_name} at {untrusted_markup(str(reg.host_path))}[/]"
+    return f"[red]✗ failed on {node_name}: {untrusted_markup(outcome.error)}[/]"
 
 
 def render_registration_results(
@@ -120,12 +121,12 @@ def _deletion_leaf(vol: HostVolumeListStub, outcome: Outcome, node_names: dict[s
     Returns:
         str: A Rich markup string for use as a tree leaf label.
     """
-    name = node_label(node_names=node_names, node_id=vol.node_id)
+    name = untrusted_markup(node_label(node_names=node_names, node_id=vol.node_id))
     if outcome.kind is OutcomeKind.DONE:
         return f"[green]✓ deleted on {name}[/]"
     if outcome.kind is OutcomeKind.DRY_RUN:
         return f"[cyan]→ would delete on {name}[/]"
-    return f"[red]✗ failed on {name}: {outcome.error}[/]"
+    return f"[red]✗ failed on {name}: {untrusted_markup(outcome.error)}[/]"
 
 
 def render_deletion_results(
