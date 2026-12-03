@@ -1,12 +1,14 @@
 """Tests for the allocations resource."""
 
 import json
+from collections.abc import Awaitable, Callable
 
 import httpx  # respx-bundled; used to build mocked responses
 import pytest
 import respx
 
 from nd.constants import CLIENT_STATS_TIMEOUT_SECONDS
+from nd.nomad import NomadClient
 from tests.builders import alloc_stub, alloc_usage, to_payload
 from tests.helpers import NOMAD_TEST_ADDR, run_with_client
 
@@ -207,6 +209,62 @@ def test_stats_reads_client_endpoint(httpx2_mock: respx.Router):
     assert task.memory_stats is not None
     assert task.cpu_stats.total_ticks == 250.0
     assert task.memory_stats.used_bytes == 1024
+
+
+def test_services_reads_allocation_services(httpx2_mock: respx.Router):
+    """Verify allocations.services sends the namespace and decodes null tags as empty."""
+    # Given a mocked allocation services endpoint
+    route = httpx2_mock.get(
+        f"{NOMAD_TEST_ADDR}/v1/allocation/a1/services", params={"namespace": "media"}
+    ).respond(json=[{"ServiceName": "web", "Address": "10.0.0.1", "Port": 8080, "Tags": None}])
+
+    # When reading the services in a namespace
+    services = run_with_client(lambda client: client.allocations.services("a1", namespace="media"))
+
+    # Then the namespace was sent and the registration decodes
+    assert route.called
+    assert [(s.service_name, s.address, s.port, s.tags) for s in services] == [
+        ("web", "10.0.0.1", 8080, [])
+    ]
+
+
+def test_services_omits_namespace_when_not_given(httpx2_mock: respx.Router):
+    """Verify allocations.services sends no namespace parameter by default."""
+    # Given a mocked allocation services endpoint
+    route = httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/allocation/a1/services").respond(json=[])
+
+    # When reading the services without a namespace
+    run_with_client(lambda client: client.allocations.services("a1"))
+
+    # Then the request carried no query
+    assert "namespace" not in route.calls.last.request.url.params
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(
+            lambda client: client.allocations.tail_log("a1", task="app", stream="stdout", lines=5),
+            id="tail",
+        ),
+        pytest.param(
+            lambda client: client.allocations.read_log("a1", task="app", stream="stdout"),
+            id="whole-log",
+        ),
+    ],
+)
+def test_log_reads_use_short_timeout(
+    httpx2_mock: respx.Router, read: Callable[[NomadClient], Awaitable[object]]
+):
+    """Verify a log read cannot stall on an unreachable node for the full request timeout."""
+    # Given a mocked log endpoint
+    route = httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/client/fs/logs/a1").respond(content=b"hi\n")
+
+    # When reading the log
+    run_with_client(read)
+
+    # Then the request used the short timeout
+    assert route.calls.last.request.extensions["timeout"]["read"] == CLIENT_STATS_TIMEOUT_SECONDS
 
 
 def test_list_sends_resources_only_when_asked(httpx2_mock: respx.Router):

@@ -58,6 +58,8 @@ class FailedAlloc:
 
     Attributes:
         alloc_id: The full allocation ID.
+        job_id: The job's ID, for the web UI link.
+        namespace: The job's namespace, for the web UI link.
         name: The allocation name, such as ``web.app[0]``.
         node_id: The node the allocation was placed on.
         node: The node's display name.
@@ -66,6 +68,8 @@ class FailedAlloc:
     """
 
     alloc_id: str
+    job_id: str
+    namespace: str
     name: str
     node_id: str
     node: str
@@ -149,6 +153,8 @@ async def collect_failed_allocs(
         )
         return FailedAlloc(
             alloc_id=alloc.id,
+            job_id=alloc.job_id,
+            namespace=alloc.namespace,
             name=alloc.name,
             node_id=alloc.node_id,
             node=node_label(node_names=node_names, node_id=alloc.node_id),
@@ -213,5 +219,8 @@ def render_deploy_failure(outcome: DeployOutcome, *, ui: WebUi) -> None:
         if index:
             sections.append(Text())
         sections.append(_alloc_section(alloc, ui))
-    title = f"Failed allocations of {ui.job(job_id=outcome.name, label=outcome.name)}"
+    # Every failed allocation belongs to the deployed job, whose ID can differ from its name
+    first = outcome.failed_allocs[0]
+    job = ui.job(job_id=first.job_id, label=outcome.name, namespace=first.namespace)
+    title = f"Failed allocations of {job}"
     pp.console().print(titled_panel(Group(*sections), title=title, border_style="red", expand=True))

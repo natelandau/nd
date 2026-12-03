@@ -26,9 +26,18 @@ if TYPE_CHECKING:
     from nd.nomad.models.volume import HostVolumeListStub
 
 # Allocation client statuses that represent live work (counted in the per-node/per-job columns).
-_ACTIVE_ALLOC_STATUSES = frozenset({"running", "pending"})
+ACTIVE_ALLOC_STATUSES = frozenset({"running", "pending"})
 # Deployment statuses that represent an in-progress (notable) rollout.
 _ACTIVE_DEPLOYMENT_STATUSES = frozenset({"running", "pending", "blocked", "paused", "unblocking"})
+
+
+def first_task_start_ns(alloc: AllocListStub) -> int:
+    """Return when the allocation's earliest task started, in nanoseconds, or 0 when none has.
+
+    Use it where an allocation that never ran must not look as if it did.
+    """
+    starts = (task.started_at_ns for task in alloc.task_states.values())
+    return min((ns for ns in starts if ns > 0), default=0)
 
 
 def _alloc_run_start_ns(alloc: AllocListStub) -> int:
@@ -37,8 +46,7 @@ def _alloc_run_start_ns(alloc: AllocListStub) -> int:
     Prefers the earliest task ``StartedAt`` (when the alloc came up), falling back to the
     alloc's ``CreateTime`` when no task has a usable start time yet.
     """
-    starts = [ns for task in alloc.task_states.values() if (ns := task.started_at_ns) > 0]
-    return min(starts) if starts else alloc.create_time
+    return first_task_start_ns(alloc) or alloc.create_time
 
 
 class Health(enum.StrEnum):
@@ -88,6 +96,7 @@ class HostJobRow:
     """One allocation running on a host, as shown in a host panel's Jobs sub-table."""
 
     job_id: str
+    namespace: str
     name: str
     job_type: str
     group: str  # the allocation's task group
@@ -201,11 +210,11 @@ def build_report(  # noqa: PLR0913
         a.client_status not in HEALTHY_ALLOC_STATUSES and not a.is_replaced for a in live_allocs
     )
     node_alloc_counts = Counter(
-        a.node_id for a in allocs if a.client_status in _ACTIVE_ALLOC_STATUSES
+        a.node_id for a in allocs if a.client_status in ACTIVE_ALLOC_STATUSES
     )
     node_names = {node.id: node.name for node in nodes}
     job_nodes = _job_node_names(allocs=allocs, node_names=node_names)
-    job_statuses = _job_display_statuses(jobs, live_allocs)
+    job_statuses = job_display_statuses(jobs, live_allocs)
     volume_rows = _build_volume_rows(volumes=volumes or [], node_names=node_names)
 
     return StatusReport(
@@ -293,13 +302,14 @@ def _is_host_job_alloc(alloc: AllocListStub) -> bool:
     """
     if alloc.is_stuck_failure:
         return True
-    return alloc.is_current and alloc.client_status in _ACTIVE_ALLOC_STATUSES
+    return alloc.is_current and alloc.client_status in ACTIVE_ALLOC_STATUSES
 
 
 def _host_job_row(alloc: AllocListStub, job: JobListStub | None) -> HostJobRow:
     """Build a host panel Jobs row, resolving the job's display name and type."""
     return HostJobRow(
         job_id=alloc.job_id,
+        namespace=alloc.namespace,
         name=job.name if job else alloc.job_id,
         job_type=job.type if job else "",
         group=alloc.task_group,
@@ -330,7 +340,7 @@ def _build_volume_rows(
     ]
 
 
-def _job_display_statuses(
+def job_display_statuses(
     jobs: list[JobListStub], live_allocs: list[AllocListStub]
 ) -> dict[str, str]:
     """Map each job id to the status to display, downgrading a real partial outage to "degraded".
@@ -359,7 +369,7 @@ def _job_node_names(
     """
     job_node_sets: dict[str, set[str]] = {}
     for alloc in allocs:
-        if alloc.client_status in _ACTIVE_ALLOC_STATUSES:
+        if alloc.client_status in ACTIVE_ALLOC_STATUSES:
             job_node_sets.setdefault(alloc.job_id, set()).add(
                 node_label(node_names=node_names, node_id=alloc.node_id)
             )

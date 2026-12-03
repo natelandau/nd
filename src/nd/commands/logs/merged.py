@@ -24,7 +24,6 @@ from nd.commands.logs.watch import (
     LatestAllocs,
     alloc_snapshots,
     run_log_view,
-    task_has_run,
 )
 from nd.constants import (
     FAILED_ALLOC_STATUSES,
@@ -124,7 +123,7 @@ def readable_tasks(alloc: AllocListStub, *, task_filter: str | None) -> list[str
     return sorted(
         name
         for name, state in alloc.task_states.items()
-        if (task_filter is None or name == task_filter) and task_has_run(state)
+        if (task_filter is None or name == task_filter) and state.has_run
     )
 
 
@@ -280,7 +279,7 @@ class _MergedView:
         started = [
             task
             for task in self._selected_tasks(alloc)
-            if (state := alloc.task_states.get(task)) is not None and state.started_at
+            if (state := alloc.task_states.get(task)) is not None and state.started_at_ns
         ]
         if not started:
             reason = _failure_reason(alloc, task_filter=self._task_filter)

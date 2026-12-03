@@ -13,12 +13,13 @@ _EXPECTED_ALL = {
     "NomadBadRequestError",
     "NomadAuthError",
     "NomadNotFoundError",
+    "NomadLogNotFoundError",
     "NomadServerError",
 }
 
 
 def test_all_contains_exactly_expected_names():
-    """Verify that __all__ contains exactly the 11 expected public names."""
+    """Verify that __all__ contains exactly the expected public names."""
     # Given: the nomad module
     # When: reading the __all__ definition
     # Then: it should match exactly the expected set

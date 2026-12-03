@@ -211,7 +211,7 @@ def test_render_report_links_names_to_webui() -> None:
     # Then the exported output carries hyperlinks to the clients and jobs routes
     html = console.export_html()
     assert f"{NOMAD_TEST_ADDR}/ui/clients/srv1" in html
-    assert f"{NOMAD_TEST_ADDR}/ui/jobs/web" in html
+    assert f"{NOMAD_TEST_ADDR}/ui/jobs/web@default" in html
 
 
 def test_render_report_shows_volumes_panel() -> None:

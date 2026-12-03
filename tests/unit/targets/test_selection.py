@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 
 import pytest
@@ -11,6 +12,7 @@ import typer
 from nd.targets import selection
 from nd.targets.selection import (
     TargetResolution,
+    match_targets,
     pick_single,
     resolve_targets,
     select_one_candidate,
@@ -162,3 +164,23 @@ def test_select_targets_exits_without_a_selection(
     with pytest.raises(typer.Exit) as exc:
         _select(name_arg)
     assert exc.value.exit_code == expected_code
+
+
+@pytest.mark.parametrize(
+    ("name_arg", "expectation"),
+    [
+        pytest.param("W", nullcontext(["web", "worker"]), id="several-matches"),
+        pytest.param("zzz", pytest.raises(typer.Exit), id="no-match"),
+    ],
+)
+def test_match_targets_returns_every_match_or_exits(
+    name_arg: str, expectation: AbstractContextManager
+) -> None:
+    """Verify every match is returned without a prompt, and an unmatched name exits 1."""
+    # Given items named web, worker, and db
+    # When matching them, Then all matches are returned or the command ends
+    with expectation as expected:
+        matches = match_targets(_items(), name_arg, name_of=lambda i: i.name, miss_noun="item")
+        assert [item.name for item in matches] == expected
+    if isinstance(expected, pytest.ExceptionInfo):
+        assert expected.value.exit_code == 1

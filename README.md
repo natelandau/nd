@@ -147,6 +147,7 @@ Run `nd --help`, or `nd <command> --help`, for the full option list at any time.
 | `nd status`                 | Show a cluster overview. Also runs for `nd` alone, with any of its options.       |
 | `nd status --hosts`         | Pivot the same overview to one panel per machine, with its server role and jobs.  |
 | `nd status --usage`         | Show live CPU and memory use per machine and task. Add `--watch` to refresh it.   |
+| `nd status NAME`            | Show a job's URLs, ports, tasks, CPU and memory use, and recent logs.             |
 | `nd doctor [NAME]`          | List job and cluster problems, worst first. Exits 1 on any warning.               |
 | `nd list`                   | List discovered job files and whether each is running, dead, or not deployed.     |
 | `nd plan [JOB]`             | Preview the changes one or more job files would apply, including to running jobs. |
@@ -173,6 +174,27 @@ to pick from a list of every candidate.
 nd run web          # runs the job whose name contains "web" (prompts if several match)
 nd stop             # prompts you to choose from all running jobs
 ```
+
+`nd doctor`, `nd volume list`, and `nd status NAME --json` never prompt. They show every
+match. Without a name, `nd status` shows the cluster overview.
+
+### Job details
+
+`nd status NAME` shows one panel for each selected job, with a section for each
+current allocation. If your terminal supports links, you can click each URL and address.
+
+```bash
+nd status web            # URLs, ports, tasks, and the last 5 lines of each log
+nd status web --tail 20  # the last 20 lines of each log
+nd status web --tail 0   # no logs
+```
+
+Logs show for each running or failed task, with separate blocks for stdout and stderr.
+`--tail` needs a job name, and you cannot combine it with `--json`.
+
+A URL comes from a `Host(...)` rule in the Traefik tags of a service that is registered
+with Nomad. `--hosts`, `--usage`, and `--watch` show the whole cluster, so they do not
+accept a name.
 
 ### Scrolling live views
 
@@ -438,9 +460,9 @@ naming a job with one running allocation is enough.
 
 ### JSON output for scripts and agents
 
-Add `--json` to `nd list`, `nd status`, `nd status --hosts`, or `nd status --usage`
-to get the result as one JSON document. Stdout holds only the JSON. Errors and `-v`
-output go to stderr, so you can pipe stdout to `jq`.
+Add `--json` to `nd list`, or to `nd status` with a job name, `--hosts`, `--usage`, or
+none of them, to get the result as one JSON document. Stdout holds only the JSON.
+Errors and `-v` output go to stderr, so you can pipe stdout to `jq`.
 
 | Command                    | Output                                                                                                                                                                                                                                                                  |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -448,6 +470,7 @@ output go to stderr, so you can pipe stdout to `jq`.
 | `nd status --json`         | An object with `health`, `cluster`, `servers`, `nodes`, `jobs`, `allocations`, `volumes`, `deployments`, and `problem_evaluations`.                                                                                                                                     |
 | `nd status --hosts --json` | The same object, with a `hosts` array. Each host has a `role` (`client`, `server`, or `leader`) and lists its jobs with a `started_at` time, or `null` when Nomad has none. `id` is `null` for a server with no client agent.                                           |
 | `nd status --usage --json` | The same object, with a `usage` array. Each host has its CPU and memory use, and a `tasks` array with each task's `cpu_mhz`, `memory_bytes`, and `memory_limit_bytes`. `cpu_capacity_mhz` excludes the CPU reserved for the OS. A figure is `null` when Nomad has none. |
+| `nd status NAME --json`    | An object with only a `jobs` array. Each matching job has its `namespace`, `urls`, and `allocations`. Each allocation has `ports` and `tasks`. Logs are omitted.                                                                                                        |
 
 Each job in `nd status --json` has two statuses. `status` is the status that `nd`
 shows, and it can be `degraded`. `nomad_status` is the status that Nomad reports.
@@ -457,6 +480,20 @@ Times use ISO 8601 in UTC.
 # Names of jobs that are not running cleanly
 nd status --json | jq -r '.jobs[] | select(.status != "running") | .name'
 ```
+
+In `nd status NAME --json`, these values can be `null`:
+
+- `urls` is `null` if `nd` found no URL and could not read the services of some
+  allocations.
+- `services` of a port is `null` if `nd` could not read the services of the allocation.
+  `ports` then lists only the reserved ports.
+- `cpu_mhz`, `memory_bytes`, and `memory_limit_bytes` are `null` for a task that is not
+  running, or if Nomad has no figure.
+- `started_at` is `null` if no task of the allocation has a start time.
+- `label` is `null` for a service address that matches no reserved port.
+
+`urls_complete` is `false` if `nd` could not read the services of some allocations. The
+`urls` array can then omit some URLs.
 
 ### Verbosity
 

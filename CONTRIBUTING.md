@@ -79,8 +79,8 @@ GATE_CACHE_DISABLE=1 uv run duty test
 
 Commit messages and pull request titles use
 [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): subject`.
-The scope is optional. The subject starts with a lowercase letter. The pull request
-title accepts these types:
+The scope is optional. The subject starts with a lowercase letter. Use one of these
+types:
 
 | Type       | Use it for                                     |
 | ---------- | ---------------------------------------------- |

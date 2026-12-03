@@ -3,27 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from nclutils import pp
-
 from nd.commands.status.report import NodeRow, ServerInfo, correlate_nodes
-from nd.constants import USAGE_STATS_CONCURRENCY
-from nd.nomad.errors import (
-    NomadAuthError,
-    NomadConnectionError,
-    NomadDecodeError,
-    NomadHTTPError,
-    StatsPermissionError,
-)
-from nd.ui.text import strip_terminal_controls
+from nd.commands.status.requests import BoundedRequests
+from nd.nomad.errors import StatsPermissionError
 from nd.ui.units import BYTES_PER_MIB
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
-
     from nd.nomad import NomadClient
     from nd.nomad.models.allocation import AllocListStub
     from nd.nomad.models.job import JobListStub
@@ -45,6 +35,7 @@ class TaskUsage:
     """Live usage of one task against its reservation."""
 
     job_id: str
+    namespace: str
     job_name: str
     alloc_id: str
     task: str
@@ -109,35 +100,36 @@ async def fetch_usage_stats(
     Raises:
         StatsPermissionError: Every request was refused with HTTP 403.
     """
-    semaphore = asyncio.Semaphore(USAGE_STATS_CONCURRENCY)
-    refused = 0
-
-    async def fetch[T](target_id: str, request: Awaitable[T]) -> T | None:
-        nonlocal refused
-        async with semaphore:
-            try:
-                return await request
-            except (NomadHTTPError, NomadConnectionError, NomadDecodeError) as error:
-                pp.debug(
-                    f"Stats request for {target_id} failed: {strip_terminal_controls(str(error))}"
-                )
-                if isinstance(error, NomadAuthError):
-                    refused += 1
-                return None
-
+    requests = BoundedRequests()
     alloc_ids = [alloc.id for alloc in _running_allocs(allocs)]
     node_ids = [node.id for node in _ready_nodes(nodes)]
     alloc_results, node_results = await asyncio.gather(
         asyncio.gather(
-            *(fetch(alloc_id, client.allocations.stats(alloc_id)) for alloc_id in alloc_ids)
+            *(
+                requests.fetch(
+                    functools.partial(client.allocations.stats, alloc_id),
+                    kind="stats",
+                    target=f"allocation {alloc_id}",
+                )
+                for alloc_id in alloc_ids
+            )
         ),
-        asyncio.gather(*(fetch(node_id, client.nodes.host_stats(node_id)) for node_id in node_ids)),
+        asyncio.gather(
+            *(
+                requests.fetch(
+                    functools.partial(client.nodes.host_stats, node_id),
+                    kind="stats",
+                    target=f"node {node_id}",
+                )
+                for node_id in node_ids
+            )
+        ),
     )
     alloc_stats = dict(zip(alloc_ids, alloc_results, strict=True))
     host_stats = dict(zip(node_ids, node_results, strict=True))
 
     requested = len(alloc_ids) + len(node_ids)
-    if requested and refused == requested:
+    if requested and requests.refused["stats"] == requested:
         msg = f"Nomad refused all {requested} resource stats requests (HTTP 403). {_ACL_HINT}"
         raise StatsPermissionError(msg)
     return UsageStats(alloc_stats=alloc_stats, host_stats=host_stats)
@@ -161,20 +153,32 @@ def _ready_nodes(nodes: list[NodeListStub]) -> list[NodeListStub]:
     return [node for node in nodes if node.status == "ready"]
 
 
-def _task_usage(
+def task_usage(
     *,
     alloc: AllocListStub,
     job_names: dict[str, str],
     show_alloc: bool,
     usage: AllocResourceUsage | None,
 ) -> list[TaskUsage]:
-    """Build a row per running task; prestart, poststop, and unstarted tasks have none."""
+    """Build a row per running task, to compare its live use with its reservation.
+
+    Finished and unstarted tasks have no row.
+
+    Args:
+        alloc: Allocation whose tasks to read.
+        job_names: Job names keyed by job ID.
+        show_alloc: Whether a row must name its allocation to be told from its siblings.
+        usage: The allocation's live usage, or None when unknown.
+
+    Returns:
+        list[TaskUsage]: One entry per running task, sorted by name.
+    """
     rows: list[TaskUsage] = []
     reserved = alloc.allocated_resources.tasks if alloc.allocated_resources else {}
     for task in alloc.running_task_names:
         resources = reserved.get(task)
-        task_usage = usage.tasks.get(task) if usage else None
-        resource_usage = task_usage.resource_usage if task_usage else None
+        live_usage = usage.tasks.get(task) if usage else None
+        resource_usage = live_usage.resource_usage if live_usage else None
         cpu = resource_usage.cpu_stats if resource_usage else None
         memory = resource_usage.memory_stats if resource_usage else None
         limit_mb = (
@@ -183,6 +187,7 @@ def _task_usage(
         rows.append(
             TaskUsage(
                 job_id=alloc.job_id,
+                namespace=alloc.namespace,
                 job_name=job_names.get(alloc.job_id, alloc.job_id),
                 alloc_id=alloc.id,
                 task=task,
@@ -238,7 +243,7 @@ def _host_usage(
     tasks = [
         task
         for alloc in host_allocs
-        for task in _task_usage(
+        for task in task_usage(
             alloc=alloc,
             job_names=job_names,
             show_alloc=repeats[alloc.job_id] > 1,

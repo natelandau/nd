@@ -48,6 +48,10 @@ class NomadNotFoundError(NomadHTTPError):
     """HTTP 404: unknown resource."""
 
 
+class NomadLogNotFoundError(NomadNotFoundError):
+    """HTTP 404: the task has written no log yet, as opposed to one that cannot be reached."""
+
+
 class NomadServerError(NomadHTTPError):
     """HTTP 5xx: server-side failure."""
 

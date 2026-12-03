@@ -95,12 +95,12 @@ def _task_rows(
     for name, role in labeled:
         ts = alloc.task_states[name]
         role_cell = muted(role) if role else ""
-        status = status_cell(_task_status(ts.state, failed=ts.failed), stopping=stopping)
+        status = status_cell(task_status(ts.state, failed=ts.failed), stopping=stopping)
         rows.append(LiveChild(cells=[untrusted_markup(name), role_cell, status], depth=2))
     return rows
 
 
-def _task_status(state: str, *, failed: bool) -> str:
+def task_status(state: str, *, failed: bool) -> str:
     """Translate a raw task state into a status word the styling layer colors well.
 
     A finished task reports the raw state ``dead``; render it as ``complete`` or

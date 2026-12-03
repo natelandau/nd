@@ -8,11 +8,12 @@ from typing import Any
 import msgspec
 import pytest
 
-from nd.commands.status.json_output import build_status_json
+from nd.commands.status.job_detail import AllocDetail, JobDetail, PortRow, TaskLog, TaskRow
+from nd.commands.status.json_output import build_job_details_json, build_status_json
 from nd.commands.status.report import build_host_report, build_report
 from nd.commands.status.usage import HostUsage, TaskUsage
 from nd.nomad.config import NomadConfig
-from tests.builders import agent_member, alloc_stub, job_stub, node_row, node_stub
+from tests.builders import agent_member, alloc_stub, job_stub, node_row, node_stub, task_usage_row
 from tests.helpers import NOMAD_TEST_ADDR
 
 _CONFIG = NomadConfig(address=NOMAD_TEST_ADDR)
@@ -128,6 +129,7 @@ def test_build_status_json_includes_usage_when_given() -> None:
         tasks=[
             TaskUsage(
                 job_id="web-id",
+                namespace="default",
                 job_name="web",
                 alloc_id="a1",
                 task="app",
@@ -196,3 +198,88 @@ def test_build_status_json_omits_usage_by_default() -> None:
 
     # Then the key is not in the document
     assert "usage" not in document
+
+
+def test_job_details_json_shape() -> None:
+    """Verify the job document's fields, with unknown values null and known-empty lists empty."""
+    # Given a job with unknown URLs, one task with usage, and one without
+    usage = task_usage_row(
+        "app", job="web", cpu_mhz=50.0, memory_bytes=1024, memory_limit_bytes=2048
+    )
+    job = JobDetail(
+        job_id="web-id",
+        namespace="apps",
+        name="web",
+        type="service",
+        status="degraded",
+        nomad_status="running",
+        urls=None,
+        urls_complete=False,
+        allocations=[
+            AllocDetail(
+                alloc_id="a1",
+                group="frontend",
+                node_id="n1",
+                node_name="node1",
+                status="running",
+                run_start_ns=1_764_090_000 * 10**9,
+                ports=[
+                    PortRow(label="http", host="10.0.0.1", port=8080, services=None),
+                    PortRow(label=None, host="10.0.0.1", port=9090, services=[]),
+                ],
+                tasks=[
+                    TaskRow(name="app", state="running", usage=usage),
+                    TaskRow(name="init", state="complete", usage=None),
+                ],
+                logs=[TaskLog(task="app", stream="stdout", lines=["ready"])],
+            )
+        ],
+    )
+
+    # When building the JSON document
+    document = _encoded(build_job_details_json([job]))
+
+    # Then it matches the contract, without logs
+    assert document == {
+        "jobs": [
+            {
+                "id": "web-id",
+                "namespace": "apps",
+                "name": "web",
+                "type": "service",
+                "status": "degraded",
+                "nomad_status": "running",
+                "urls": None,
+                "urls_complete": False,
+                "allocations": [
+                    {
+                        "id": "a1",
+                        "group": "frontend",
+                        "node": "node1",
+                        "status": "running",
+                        "started_at": "2025-11-25T17:00:00Z",
+                        "ports": [
+                            {"label": "http", "host": "10.0.0.1", "port": 8080, "services": None},
+                            {"label": None, "host": "10.0.0.1", "port": 9090, "services": []},
+                        ],
+                        "tasks": [
+                            {
+                                "name": "app",
+                                "state": "running",
+                                "cpu_mhz": 50.0,
+                                "memory_bytes": 1024,
+                                "memory_limit_bytes": 2048,
+                            },
+                            {
+                                "name": "init",
+                                "state": "complete",
+                                "cpu_mhz": None,
+                                "memory_bytes": None,
+                                "memory_limit_bytes": None,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }

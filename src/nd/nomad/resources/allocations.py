@@ -15,11 +15,16 @@ from nd.constants import (
     LOGS_TAIL_BYTES_PER_LINE,
     LOGS_TAIL_MIN_BYTES,
 )
+from nd.nomad.errors import NomadLogNotFoundError, NomadNotFoundError
 from nd.nomad.models.allocation import AllocListStub
+from nd.nomad.models.service import ServiceRegistration
 from nd.nomad.models.stats import AllocResourceUsage
 from nd.nomad.resources.base import BaseResource
 
 _LOG_LINE = re.compile(r"[^\n]*\n|[^\n]+\Z")
+# Nomad answers 404 both for a log that does not exist yet and for a node or allocation it
+# cannot reach, so only the message tells them apart.
+_MISSING_LOG_MESSAGES = ("log entry for task", "not started yet. No logs available")
 
 
 def split_log_lines(text: str, *, keepends: bool = False) -> list[str]:
@@ -76,6 +81,27 @@ class AllocationsResource(BaseResource):
         )
         return self._decode(response=response, type_=AllocResourceUsage)
 
+    async def services(
+        self, alloc_id: str, *, namespace: str | None = None
+    ) -> builtins.list[ServiceRegistration]:
+        """List the services an allocation registered.
+
+        ``GET /v1/allocation/:alloc_id/services``. Use it to show the addresses and ports a
+        job is reachable on.
+
+        Args:
+            alloc_id: Allocation to read.
+            namespace: Namespace of the allocation, sent only when given.
+
+        Returns:
+            list[ServiceRegistration]: The allocation's service registrations.
+        """
+        params = {"namespace": namespace} if namespace is not None else None
+        response = await self._transport.request(
+            method="GET", path=f"/allocation/{alloc_id}/services", params=params
+        )
+        return self._decode_list(response=response, item_type=ServiceRegistration)
+
     async def signal(self, alloc_id: str, *, signal: str, task: str) -> None:
         """Send a signal to one task in an allocation.
 
@@ -126,18 +152,30 @@ class AllocationsResource(BaseResource):
         origin: Literal["start", "end"],
         offset: int,
     ) -> bytes:
-        response = await self._transport.request(
-            method="GET",
-            path=f"/client/fs/logs/{alloc_id}",
-            params={
-                "task": task,
-                "type": stream,
-                "origin": origin,
-                "offset": offset,
-                "plain": "true",
-                "follow": "false",
-            },
-        )
+        try:
+            response = await self._transport.request(
+                method="GET",
+                path=f"/client/fs/logs/{alloc_id}",
+                params={
+                    "task": task,
+                    "type": stream,
+                    "origin": origin,
+                    "offset": offset,
+                    "plain": "true",
+                    "follow": "false",
+                },
+                request_timeout=CLIENT_STATS_TIMEOUT_SECONDS,
+            )
+        except NomadNotFoundError as error:
+            if not any(message in error.body for message in _MISSING_LOG_MESSAGES):
+                raise
+            raise NomadLogNotFoundError(
+                str(error),
+                status_code=error.status_code,
+                method=error.method,
+                path=error.path,
+                body=error.body,
+            ) from error
         return response.content
 
     async def tail_log(
@@ -171,7 +209,11 @@ class AllocationsResource(BaseResource):
         max_bytes = max(LOGS_TAIL_MIN_BYTES, lines * LOGS_TAIL_BYTES_PER_LINE)
         while True:
             content = await self._read_log_bytes(
-                alloc_id, task=task, stream=stream, origin="end", offset=max_bytes
+                alloc_id,
+                task=task,
+                stream=stream,
+                origin="end",
+                offset=max_bytes,
             )
             truncated = len(content) >= max_bytes
             found = split_log_lines(content.decode(errors="replace"), keepends=keepends)

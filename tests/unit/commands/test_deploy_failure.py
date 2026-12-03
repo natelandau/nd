@@ -188,6 +188,8 @@ def test_render_deploy_failure_shows_events_and_stderr_verbatim() -> None:
         failed_allocs=(
             FailedAlloc(
                 alloc_id="a1b2c3d4e5",
+                job_id="web-prod",
+                namespace="apps",
                 name="web.app[0]",
                 node_id="n1",
                 node="node1",
@@ -206,9 +208,10 @@ def test_render_deploy_failure_shows_events_and_stderr_verbatim() -> None:
 
     # When rendering it
     render_deploy_failure(outcome, ui=WebUi("http://nomad"))
-    text = console.export_text()
+    text = console.export_text(clear=False)
 
-    # Then the allocation, its event, and its stderr appear as written
+    # Then the allocation, its event, and its stderr appear as written, below a link to the job
     assert "web.app[0]" in text
     assert "Exit Code: 1" in text
     assert "[error] missing DATABASE_URL" in text
+    assert "http://nomad/ui/jobs/web-prod@apps" in console.export_html()

@@ -98,22 +98,73 @@ class AllocatedMemory(NomadModel, frozen=True, kw_only=True):
     memory_max_mb: int = msgspec.field(name="MemoryMaxMB", default=0)
 
 
+class AllocatedPort(NomadModel, frozen=True, kw_only=True):
+    """A network port reserved for an allocation, with the host IP it listens on."""
+
+    label: str
+    value: int
+    host_ip: str = msgspec.field(name="HostIP", default="")
+
+
+class TaskPort(NomadModel, frozen=True, kw_only=True):
+    """A reserved or dynamic port in a task's network; it carries no host IP of its own."""
+
+    label: str
+    value: int
+
+
+class AllocatedNetwork(NomadModel, frozen=True, kw_only=True):
+    """A task-level network: its IP and the ports on it. Nomad sends null for either list."""
+
+    ip: str = msgspec.field(name="IP", default="")
+    reserved_ports_raw: list[TaskPort] | None = msgspec.field(name="ReservedPorts", default=None)
+    dynamic_ports_raw: list[TaskPort] | None = msgspec.field(name="DynamicPorts", default=None)
+
+    @property
+    def ports(self) -> list[AllocatedPort]:
+        """Reserved ports, then dynamic ports, each on this network's IP."""
+        return [
+            AllocatedPort(label=port.label, value=port.value, host_ip=self.ip)
+            for port in (*(self.reserved_ports_raw or []), *(self.dynamic_ports_raw or []))
+        ]
+
+
+class AllocatedShared(NomadModel, frozen=True, kw_only=True):
+    """Resources shared by the whole allocation, such as group-level ports."""
+
+    ports_raw: list[AllocatedPort] | None = msgspec.field(name="Ports", default=None)
+
+
 class TaskAllocatedResources(NomadModel, frozen=True, kw_only=True):
     """Resources reserved for one task."""
 
     cpu: AllocatedCpu = AllocatedCpu()
     memory: AllocatedMemory = AllocatedMemory()
+    networks_raw: list[AllocatedNetwork] | None = msgspec.field(name="Networks", default=None)
 
 
 class AllocatedResources(NomadModel, frozen=True, kw_only=True):
     """Resources reserved for an allocation, as returned with ``resources=true``."""
 
     tasks_raw: dict[str, TaskAllocatedResources] | None = msgspec.field(name="Tasks", default=None)
+    shared: AllocatedShared | None = None
 
     @property
     def tasks(self) -> dict[str, TaskAllocatedResources]:
         """Per-task reservations, with Nomad's null read as empty."""
         return self.tasks_raw or {}
+
+    @property
+    def ports(self) -> list[AllocatedPort]:
+        """Group-level ports first, then each task's reserved and dynamic ports."""
+        shared_ports = (self.shared.ports_raw if self.shared else None) or []
+        task_ports = [
+            port
+            for task in self.tasks.values()
+            for network in task.networks_raw or []
+            for port in network.ports
+        ]
+        return [*shared_ports, *task_ports]
 
 
 class NodeCpu(NomadModel, frozen=True, kw_only=True):
