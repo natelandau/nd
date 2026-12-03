@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from nclutils import pp
@@ -19,7 +20,7 @@ from nd.ui.styles import status_cell
 from nd.ui.units import fmt_bytes, fmt_mhz
 
 if TYPE_CHECKING:
-    from rich.console import RenderableType
+    from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
     from rich.panel import Panel
     from rich.table import Table
 
@@ -39,6 +40,7 @@ LOG_UNAVAILABLE_TEXT = "log unavailable"
 _MISSING = "[dim]-[/]"
 _UNKNOWN = "[dim]unknown[/]"
 _SECTION_INDENT = (0, 0, 0, 2)
+_WRAPPED_LOG_INDENT = 2
 
 
 def _usage_cells(task: TaskRow) -> tuple[str, str]:
@@ -96,6 +98,23 @@ def _task_table(tasks: list[TaskRow]) -> RenderableType:
     return Padding(table, _SECTION_INDENT)
 
 
+@dataclass(frozen=True)
+class _LogLine:
+    """One log line whose wrapped rows are indented, so each entry's start stands out."""
+
+    content: Text
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        if self.content.cell_len <= options.max_width:
+            yield self.content
+            return
+        row_width = max(1, options.max_width - _WRAPPED_LOG_INDENT)
+        first, *wrapped = self.content.wrap(console, row_width)
+        yield first
+        for row in wrapped:
+            yield Padding(row, (0, 0, 0, _WRAPPED_LOG_INDENT))
+
+
 def _log_block(log: TaskLog) -> RenderableType | None:
     """Draw one stream's heading and lines; an empty log draws nothing."""
     if log.lines is not None and not log.lines:
@@ -106,7 +125,8 @@ def _log_block(log: TaskLog) -> RenderableType | None:
     if log.lines is None:
         return Group(f"[bold]{heading}[/]", f"[dim]{LOG_UNAVAILABLE_TEXT}[/]")
     lines = [
-        Text(text.strip_terminal_controls(line).expandtabs(), overflow="fold") for line in log.lines
+        _LogLine(Text(text.strip_terminal_controls(line).expandtabs(), overflow="fold"))
+        for line in log.lines
     ]
     return Group(f"[bold]{heading}[/]", *lines)
 

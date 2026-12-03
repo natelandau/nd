@@ -185,6 +185,23 @@ def test_render_shows_known_part_of_usage(
     assert re.split(r"\s{2,}", row.strip("│ "))[-2:] == expected
 
 
+def test_render_indents_wrapped_log_rows() -> None:
+    """Verify only the first row of a log line starts at the log margin."""
+    # Given a line that wraps, followed by a short one
+    log = TaskLog(task="api", stream="stdout", lines=["first " + "y" * 150, "second"])
+
+    # When rendering
+    output = _render(_job(allocations=[_alloc(ports=[], tasks=[], logs=[log])]))
+
+    # Then both entries start in one column, and every wrapped row starts further right
+    rows = [row.strip("│") for row in output.splitlines()]
+    margin = next(row.index("first") for row in rows if "first" in row)
+    assert next(row.index("second") for row in rows if "second" in row) == margin
+    wrapped = [row.index("y") for row in rows if row.strip().startswith("y")]
+    assert wrapped
+    assert min(wrapped) > margin
+
+
 def test_render_tells_log_streams_apart() -> None:
     """Verify a stderr block is headed as such, below the stdout block of the same task."""
     # Given a task with a line on each stream
