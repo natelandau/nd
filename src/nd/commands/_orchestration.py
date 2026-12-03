@@ -145,6 +145,7 @@ async def run_outcome_rows[I, O: Outcome](  # noqa: PLR0913
     done_verb: str,
     fail_verb: str,
     explain_failure: Callable[[O], None] | None = None,
+    interrupt_hint: Callable[[], str] | None = None,
 ) -> int:
     """Run every target under one live panel, report what went wrong, and return the exit code.
 
@@ -161,6 +162,7 @@ async def run_outcome_rows[I, O: Outcome](  # noqa: PLR0913
         done_verb: Past-tense verb for the final title, e.g. ``Deployed``.
         fail_verb: Verb for the ``<name> failed to <verb>`` error line.
         explain_failure: Print why a failed outcome failed, after its error line.
+        interrupt_hint: Say what Ctrl-C does at this moment, for a command that handles it.
 
     Returns:
         int: 0 when every target finished cleanly, otherwise 1.
@@ -173,6 +175,7 @@ async def run_outcome_rows[I, O: Outcome](  # noqa: PLR0913
         finish_of=Outcome.row,
         running_title=running_title,
         final_title=partial(final_panel_title, verb=done_verb),
+        interrupt_hint=interrupt_hint,
     )
     report_outcomes(ordered, fail_verb=fail_verb, explain_failure=explain_failure)
     return exit_code_for(ordered)

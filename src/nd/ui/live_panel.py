@@ -171,6 +171,7 @@ async def run_live_panel(
     final_title: Callable[[float], str],
     console: Console | None = None,
     clock: Callable[[], float] = time.monotonic,
+    interrupt_hint: Callable[[], str] | None = None,
 ) -> None:
     """Run ``worker`` for every row concurrently under one live panel.
 
@@ -192,12 +193,15 @@ async def run_live_panel(
         console: Rich console to render into. Defaults to ``pp.console()``.
         clock: Monotonic clock callable used for elapsed-time accounting.
             Injectable so tests avoid real wall-clock calls.
+        interrupt_hint: Say what Ctrl-C does at this moment, shown below the panel.
     """
     console = console or pp.console()
     start = clock()
 
     running_panel = _RunningPanel(rows, title=running_title, clock=clock)
-    with ScrollingLive(running_panel, console=console, animated=True) as live:
+    with ScrollingLive(
+        running_panel, console=console, animated=True, interrupt_hint=interrupt_hint
+    ) as live:
 
         async def run_one(row: LiveRow) -> None:
             def update(phase: str, children: Sequence[LiveChild] = ()) -> None:
@@ -220,6 +224,7 @@ async def run_rows[I, O](  # noqa: PLR0913
     running_title: str,
     final_title: Callable[[list[O], float], str],
     clock: Callable[[], float] = time.monotonic,
+    interrupt_hint: Callable[[], str] | None = None,
 ) -> list[O]:
     """Run ``do_work`` for every item concurrently under one live panel.
 
@@ -238,6 +243,7 @@ async def run_rows[I, O](  # noqa: PLR0913
         running_title: Panel title shown while work is in progress.
         final_title: Build the final title from the ordered outcomes and elapsed seconds.
         clock: Monotonic clock callable, injectable so tests avoid real wall-clock calls.
+        interrupt_hint: Say what Ctrl-C does at this moment, shown below the panel.
     """
     start = clock()
     pairs = [
@@ -262,5 +268,6 @@ async def run_rows[I, O](  # noqa: PLR0913
         running_title=running_title,
         final_title=lambda secs: final_title(ordered(), secs),
         clock=clock,
+        interrupt_hint=interrupt_hint,
     )
     return ordered()

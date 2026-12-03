@@ -57,9 +57,11 @@ uv run duty lint   # ruff, ty, typos, and the pre-commit hooks
 uv run duty test   # the test suite, with coverage
 ```
 
-The test suite must keep at least 90% coverage. Tests run in random order. If a test
-fails only in some orders, run the suite again with the seed from the start of the
-output:
+The test suite must keep at least 90% coverage. On a pull request, Codecov also requires
+95% coverage for the project and 85% for the changed lines.
+
+Tests run in random order. If a test fails only in some orders, run the suite again with
+the seed from the start of the output:
 
 ```bash
 uv run duty test -p randomly --randomly-seed=SEED

@@ -19,6 +19,7 @@ from nd.commands._common import (
     dry_run_option,
 )
 from nd.commands._deploy_failure import render_deploy_failure
+from nd.commands._interrupt import GracefulInterrupt, InterruptRequestedError
 from nd.commands._lifecycle import (
     DeployOutcome,
     deploy_outcome,
@@ -28,6 +29,7 @@ from nd.commands._lifecycle import (
     watch_deploy,
 )
 from nd.commands._orchestration import Severity, confirm_jobs, run_outcome_rows
+from nd.constants import INTERRUPTED_EXIT_CODE
 from nd.jobfiles import candidates_for, discover_job_files, load_job_directories
 from nd.nodes import node_names_by_id
 from nd.nomad import NomadClient, NomadConfig
@@ -36,8 +38,9 @@ from nd.targets import job_file_label, select_targets
 from nd.ui.links import WebUi
 from nd.ui.live_panel import LiveChild
 from nd.ui.prompts import FORCE_REMEDY, NAME_JOB_REMEDY
+from nd.ui.scrolling_live import DEFAULT_INTERRUPT_HINT
 from nd.ui.styles import muted
-from nd.ui.text import plural
+from nd.ui.text import plural, strip_terminal_controls
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -48,6 +51,9 @@ if TYPE_CHECKING:
 
 # The row label for a job whose recreate finished cleanly.
 _DONE_LABEL = "updated"
+
+# What the first Ctrl-C started, and what the next one does.
+_INTERRUPTED_HINT = "Starting stopped jobs again · Ctrl-C to quit now"
 
 
 @dataclass(frozen=True)
@@ -108,7 +114,7 @@ def _with_stopped_marker(update: PanelUpdate, *, drained: int) -> PanelUpdate:
     return wrapped
 
 
-async def _update_one(
+async def _update_one(  # noqa: PLR0913
     client: NomadClient,
     target: UpdateTarget,
     update: PanelUpdate,
@@ -116,6 +122,8 @@ async def _update_one(
     node_names: dict[str, str],
     nomad: NomadBinary,
     purge: bool,
+    interrupt: GracefulInterrupt,
+    unregistered: set[str],
 ) -> DeployOutcome:
     """Recreate one running job: compile, stop, re-register, and watch the rollout.
 
@@ -125,6 +133,9 @@ async def _update_one(
     fails after a clean stop is reported as the job being left down. Never raises:
     Nomad/binary failures become a terminal outcome so a sibling job is unaffected.
 
+    After one Ctrl-C, a job that is not stopped yet keeps running, and a stopped job is
+    still registered again. Only the rollout watch is skipped.
+
     Args:
         client: Authenticated Nomad client.
         target: The running job paired with its local file.
@@ -132,6 +143,9 @@ async def _update_one(
         node_names: Map of node ID to node name for the per-allocation detail rows.
         nomad: Configured ``nomad`` binary handle for the compile step.
         purge: Whether to garbage-collect the job after it drains.
+        interrupt: The command's Ctrl-C state.
+        unregistered: Names of the jobs that were told to stop and are not registered
+            again. This job's name is in it for exactly that time.
 
     Returns:
         DeployOutcome: The terminal outcome for this target.
@@ -139,12 +153,23 @@ async def _update_one(
     failed = partial(deploy_outcome, target.name, Severity.FAIL, done_label=_DONE_LABEL)
     try:
         update("compiling")
-        body = await nomad.compile_job(target.file.path)
+        body = await interrupt.run_until_requested(nomad.compile_job(target.file.path))
         lifecycle = task_lifecycle(body)
         is_service = is_service_job(body)
+        # Ctrl-C can arrive after the compile finished, and the job is still up here
+        if interrupt.requested:
+            raise InterruptRequestedError  # noqa: TRY301
     except (NomadBinaryError, NomadError) as exc:
         return failed(detail=f"compile failed: {exc}")
+    except InterruptRequestedError:
+        return DeployOutcome(
+            name=target.name,
+            severity=Severity.WARN,
+            label="not updated",
+            detail="not updated, still running",
+        )
 
+    unregistered.add(target.name)
     # Stop and watch the drain (and optional purge) before touching the new version.
     stopped = await stop_and_wait(
         client, target.job, update=update, purge=purge, node_names=node_names
@@ -170,17 +195,27 @@ async def _update_one(
     except NomadError as exc:
         # The old version is already gone here, so call out that the job is down.
         return failed(detail=f"stopped but re-deploy failed: {exc}")
+    unregistered.discard(target.name)
 
     try:
-        outcome = await watch_deploy(
-            client,
-            target.name,
-            node_names=node_names,
-            lifecycle=lifecycle,
-            update=deploy_update,
-            done_label=_DONE_LABEL,
-            is_service=is_service,
-            since_index=resp.job_modify_index,
+        outcome = await interrupt.run_until_requested(
+            watch_deploy(
+                client,
+                target.name,
+                node_names=node_names,
+                lifecycle=lifecycle,
+                update=deploy_update,
+                done_label=_DONE_LABEL,
+                is_service=is_service,
+                since_index=resp.job_modify_index,
+            )
+        )
+    except InterruptRequestedError:
+        outcome = DeployOutcome(
+            name=target.name,
+            severity=Severity.WARN,
+            label="registered",
+            detail="registered again, rollout not watched",
         )
     except NomadError as exc:
         # watch_deploy polls the cluster, so a transient error here would otherwise
@@ -273,17 +308,73 @@ async def _run(*, job_arg: str | None, no_purge: bool, force: bool, dry_run: boo
                 pp.dryrun(f"would recreate {t.name} ({t.file.path})")
             return 0
 
-        node_names = await node_names_by_id(client)
-        return await run_outcome_rows(
-            targets,
-            partial(_update_one, client, node_names=node_names, nomad=nomad, purge=purge),
-            label_of=lambda t: t.name,
-            initial_phase="compiling",
-            running_title=f"Updating {len(targets)} job(s)",
-            done_verb="Updated",
-            fail_verb="update",
-            explain_failure=partial(render_deploy_failure, ui=WebUi(config.ui_base)),
-        )
+        return await _recreate(client, targets, nomad=nomad, purge=purge, ui=WebUi(config.ui_base))
+
+
+async def _recreate(
+    client: NomadClient,
+    targets: list[UpdateTarget],
+    *,
+    nomad: NomadBinary,
+    purge: bool,
+    ui: WebUi,
+) -> int:
+    """Recreate the targets under one live panel, so that Ctrl-C leaves no job down unreported.
+
+    Returns the exit code: 0 on clean success, 1 on any failure, 130 after Ctrl-C.
+    """
+    node_names = await node_names_by_id(client)
+    unregistered: set[str] = set()
+
+    def warn_without_live_view() -> None:
+        # The live view shows the hint, but it draws nothing on a pipe or a dumb terminal
+        if not pp.console().is_interactive:
+            pp.warning(_INTERRUPTED_HINT)
+
+    interrupt = GracefulInterrupt(on_request=warn_without_live_view)
+
+    def interrupt_hint() -> str:
+        return _INTERRUPTED_HINT if interrupt.requested else DEFAULT_INTERRUPT_HINT
+
+    try:
+        with interrupt.handle():
+            exit_code = await run_outcome_rows(
+                targets,
+                partial(
+                    _update_one,
+                    client,
+                    node_names=node_names,
+                    nomad=nomad,
+                    purge=purge,
+                    interrupt=interrupt,
+                    unregistered=unregistered,
+                ),
+                label_of=lambda t: t.name,
+                initial_phase="compiling",
+                running_title=f"Updating {len(targets)} job(s)",
+                done_verb="Updated",
+                fail_verb="update",
+                explain_failure=partial(render_deploy_failure, ui=ui),
+                interrupt_hint=interrupt_hint,
+            )
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        if not interrupt.forced:
+            raise
+        # Outside `handle`, where one more Ctrl-C cannot cut the report short
+        _report_forced_quit(unregistered)
+        return INTERRUPTED_EXIT_CODE
+    return INTERRUPTED_EXIT_CODE if interrupt.requested else exit_code
+
+
+def _report_forced_quit(unregistered: set[str]) -> None:
+    """Name the jobs that a forced quit can leave down, and how to start them."""
+    if not unregistered:
+        pp.warning("Quit before the update finished")
+        return
+    pp.error(
+        "Quit before these jobs were started again. Once each has stopped, run:",
+        details=[f"nd run {strip_terminal_controls(name)}" for name in sorted(unregistered)],
+    )
 
 
 async def _confirm(targets: list[UpdateTarget], *, purge: bool) -> bool:

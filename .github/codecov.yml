@@ -1,0 +1,11 @@
+---
+coverage:
+  status:
+    project:
+      default:
+        # Fixed, because a target that tracks the base branch fails on any drop
+        target: 95%
+    patch:
+      default:
+        # Terminal and signal handling is partly checked by hand, not by tests
+        target: 85%
