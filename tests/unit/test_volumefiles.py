@@ -39,11 +39,43 @@ def test_parse_volume_spec_reads_host_volume(tmp_path: Path) -> None:
     ]
 
 
+def test_parse_volume_spec_accepts_byte_order_mark(tmp_path: Path) -> None:
+    """Verify a host volume spec saved with a byte-order mark is parsed."""
+    # Given a host volume spec that starts with a byte-order mark
+    f = tmp_path / "data.hcl"
+    f.write_text('name = "data"\ntype = "host"', encoding="utf-8-sig")
+
+    # When parsing
+    spec = parse_volume_spec(f)
+
+    # Then the volume is returned
+    assert spec is not None
+    assert spec.name == "data"
+
+
+def test_parse_volume_spec_ignores_job_text_in_heredoc(tmp_path: Path) -> None:
+    """Verify a host volume whose heredoc contains job text is still a volume."""
+    # Given a host volume spec with job text in a heredoc
+    f = tmp_path / "data.hcl"
+    f.write_text(
+        'name = "data"\ntype = "host"\nparameters {\n  note = <<EOF\njob "x" {\n}\nEOF\n}\n',
+        encoding="utf-8",
+    )
+
+    # When parsing
+    spec = parse_volume_spec(f)
+
+    # Then the volume is returned
+    assert spec is not None
+    assert spec.name == "data"
+
+
 @pytest.mark.parametrize(
     "text",
     [
         pytest.param('job "web" {}', id="job-file"),
         pytest.param('name = "${var.name}"\ntype = "host"', id="interpolated-name"),
+        pytest.param('name = "%{ if true }a%{ endif }"\ntype = "host"', id="directive-in-name"),
         pytest.param('name = "data"\ntype = "host"\njob "web" {}', id="job-with-host-attributes"),
     ],
 )

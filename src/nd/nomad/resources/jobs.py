@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import msgspec
 
@@ -26,6 +27,11 @@ from nd.nomad.models.job import (
 from nd.nomad.resources.base import BaseResource
 
 
+def _job_path(job_id: str, *, suffix: str = "") -> str:
+    """Build a job's API path, encoding the ID so it cannot address another job or endpoint."""
+    return f"/job/{quote(job_id, safe='')}{suffix}"
+
+
 class JobsResource(BaseResource):
     """Read and lifecycle access to Nomad jobs."""
 
@@ -41,7 +47,9 @@ class JobsResource(BaseResource):
         it came from a listing, since a wildcard configured namespace finds no job here.
         """
         params = {"namespace": namespace} if namespace else None
-        response = await self._transport.request(method="GET", path=f"/job/{job_id}", params=params)
+        response = await self._transport.request(
+            method="GET", path=_job_path(job_id), params=params
+        )
         return self._decode(response=response, type_=JobSpec)
 
     async def stop(
@@ -55,7 +63,7 @@ class JobsResource(BaseResource):
         """
         response = await self._transport.request(
             method="DELETE",
-            path=f"/job/{job_id}",
+            path=_job_path(job_id),
             params={"purge": purge, "no_shutdown_delay": no_shutdown_delay},
         )
         return self._decode(response=response, type_=JobDeregisterResponse)
@@ -65,7 +73,9 @@ class JobsResource(BaseResource):
 
         Used to watch a stopped job drain to a terminal state.
         """
-        return await self._paginate_list(path=f"/job/{job_id}/allocations", item_type=AllocListStub)
+        return await self._paginate_list(
+            path=_job_path(job_id, suffix="/allocations"), item_type=AllocListStub
+        )
 
     def watch_allocations(
         self, job_id: str, *, wait_seconds: int, namespace: str | None = None
@@ -88,7 +98,7 @@ class JobsResource(BaseResource):
         params = {"namespace": namespace} if namespace else None
         return AllocationWatch(
             transport=self._transport,
-            path=f"/job/{job_id}/allocations",
+            path=_job_path(job_id, suffix="/allocations"),
             params=params,
             wait_seconds=wait_seconds,
         )
@@ -108,7 +118,9 @@ class JobsResource(BaseResource):
         The endpoint's ordering is undocumented, so callers that need the most
         recent deployment must select it by ``CreateIndex`` rather than position.
         """
-        return await self._paginate_list(path=f"/job/{job_id}/deployments", item_type=Deployment)
+        return await self._paginate_list(
+            path=_job_path(job_id, suffix="/deployments"), item_type=Deployment
+        )
 
     async def plan(self, body: bytes, *, namespace: str | None = None) -> JobPlanResponse:
         """Preview what registering a compiled job would change (``POST /v1/job/:id/plan``).
@@ -133,7 +145,7 @@ class JobsResource(BaseResource):
             raise NomadDecodeError(msg)
         response = await self._transport.request(
             method="POST",
-            path=f"/job/{job_id}/plan",
+            path=_job_path(job_id, suffix="/plan"),
             params={"namespace": namespace} if namespace else None,
             content=msgspec.json.encode({**request, "Diff": True}),
         )

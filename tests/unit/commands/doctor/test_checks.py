@@ -27,7 +27,7 @@ def test_run_checks_orders_by_severity() -> None:
         jobs=[job_stub()],
         job_specs=[job_spec(groups=[task_group_spec(tasks=tasks)])],
         allocs=[alloc_stub(client_status="failed")],
-        job_file_paths={},
+        job_files={},
         job_directories_configured=False,
     )
 
@@ -49,7 +49,7 @@ def test_run_checks_groups_same_severity_by_registry_order() -> None:
         jobs=[job_stub("zzz")],
         allocs=[alloc_stub(job_id="zzz", client_status="failed")],
         nodes=[node_stub("a", status="down")],
-        job_file_paths={},
+        job_files={},
         job_directories_configured=False,
     )
 

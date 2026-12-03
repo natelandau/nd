@@ -15,13 +15,16 @@ uv run ty check       # Type check src/, tests/, and duties.py
 `duty test` and `duty prek` run through gate-cache, which skips a check that already passed on the same files.
 
 - Run tests and prek only through `duty`, not bare `pytest` or `prek`. An `already passed on` line is a pass.
-- `duty test` with extra pytest arguments bypasses the cache.
+- `duty test` with extra pytest arguments bypasses the cache. Filtered run: add `--no-cov` (`uv run duty test -k <expr> --no-cov`), or the 90% coverage floor fails it.
 - Tests start reading a new tracked file: add it to `TEST_GATE_PATHS` in `duties.py`.
 - Before adding or changing a gate: `uv run gate-cache --skill`.
 
 ## Nomad
 
 Docs: [API](https://developer.hashicorp.com/nomad/api-docs), [CLI](https://developer.hashicorp.com/nomad/commands), [concepts](https://developer.hashicorp.com/nomad/docs). Check them before relying on memory of Nomad behavior.
+
+- Before relying on an API parameter not yet used in `src/`, check its behavior on the live cluster with a read-only script using `NomadClient(NomadConfig.resolve())`. A respx mock only repeats the author's assumption.
+- Live cluster: read-only commands only, such as `nd status`. Test `run`, `update`, `stop`, `restart`, and any other change against a fake local Nomad server: point `NOMAD_ADDR` and `XDG_CONFIG_HOME` at it and put a stub `nomad` binary first in `PATH`.
 
 ### API client (`src/nd/nomad/`)
 
@@ -36,7 +39,7 @@ Async `NomadClient` facade -> per-resource namespaces (`client.jobs`, `client.no
 
 ### Job and volume files
 
-Discovered from directories in `$XDG_CONFIG_HOME/nd/config.toml`. Both kinds share `*.hcl`/`*.nomad`, so classify by content: `type = "host"` -> volume spec (`parse_volume_spec()`, `python-hcl2`), `job "..." {` block -> job (`is_job_file()`). Skip names that are unresolved `${...}` interpolations.
+Discovered from directories in `$XDG_CONFIG_HOME/nd/config.toml`. Both kinds share `*.hcl`/`*.nomad`, so classify by content: `type = "host"` -> volume spec (`parse_volume_spec()`, `python-hcl2`), top-level `job` block -> job (`find_job_block()` in `hcl.py`, which follows HCL syntax). A job name that is computed (`${...}`) or unreadable is None and cannot be selected; a volume with a computed name is skipped. Match files to cluster jobs with `match_jobs_to_files()`, not by name: a job block can set an ID or name that differs from its label.
 
 `src/nd/binary/` wraps the local `nomad` binary because the HTTP API cannot parse HCL2 or run the raw-TTY exec protocol. Build with `NomadBinary.create(config)`, once per command. It provides `validate`, `validate_all` (concurrent), `plan`, `compile_to_json` (HCL -> JSON for `client.jobs.register()`; `compile_job` is its async form), `exec_command`. Everything else uses the API client.
 
@@ -60,7 +63,7 @@ Discovered from directories in `$XDG_CONFIG_HOME/nd/config.toml`. Both kinds sha
 2. Register in `src/nd/cli.py`: `app.add_typer(<name>.app, name="<name>")`.
 3. Add tests in `tests/unit/commands/test_<name>.py`.
 
-Match the existing commands: optional `NAME` substring argument and `--dry-run / -n` where they apply. Reuse:
+Match the existing commands: optional `NAME` substring argument and `--dry-run / -n` where they apply. Users name jobs; `nd` picks the allocation and task, and prompts when the choice is unclear. Never require an allocation ID: a flag that takes one (`nd signal --alloc`) is optional, and scripts get a flag without IDs (`--all-allocs`). Reuse:
 
 - `commands/_common.py`: `command_app`, `VerboseOption`, `ForceOption`, `dry_run_option`, `configure_verbosity`, `record_step`, `run_alloc_action`, `list_volumes_or_empty` (host volumes; empty when the endpoint fails).
 - `commands/_orchestration.py`: `Outcome`/`Severity` for multi-target results, `run_outcome_rows` (live rows, report, exit code), `request_all` (`--detach` fan-out), `confirm_jobs`.
@@ -83,7 +86,7 @@ Match the existing commands: optional `NAME` substring argument and `--dry-run /
     - `interactive_session`: acts as a terminal; set the returned `PromptAnswers` (`choice=False` declines a confirmation).
 - `tests/helpers.py`: `NOMAD_TEST_ADDR`, `run_with_client` (drive client-backed async code), `async_return`, `discard_panel_update`, `capture_output`.
 - `tests/builders.py`: model builders with valid defaults (`job_stub`, `alloc_stub`, `node_stub`, ...). Mock a response body with `to_payload(job_stub("web"))`. Add a builder here instead of a file-local one. Keep literal JSON only in tests of decoding.
-- Mock Nomad with respx through the `httpx2_mock` fixture (`pytest-httpx2`). Full-URL routes; pagination via `side_effect=[httpx.Response(...), ...]`, using the `httpx` that respx bundles, not `httpx2`.
+- Mock Nomad with respx through the `httpx2_mock` fixture (`pytest-httpx2`). Full-URL routes; pagination via `side_effect=[httpx.Response(...), ...]`, using the `httpx` that respx bundles, not `httpx2`. Simulated transport failure: the reverse, `side_effect=httpx2.ConnectError(...)`, since `AsyncTransport` maps only `httpx2` errors.
 - No async pytest plugin: drive async code with `asyncio.run(...)` from sync tests.
 - pytest-randomly shuffles test order and reseeds `random` each run. A failure that depends on order: rerun with the seed from the header, `uv run duty test -p randomly --randomly-seed=<seed>`.
 - Names `test_<unit>_<scenario>`, imperative `Verify ...` docstrings, Given/When/Then comments.

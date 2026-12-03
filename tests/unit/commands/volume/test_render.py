@@ -235,3 +235,22 @@ def test_render_deletion_results_fallback_to_id_prefix_on_unknown_node() -> None
 
     # Then the first 8 chars of the node_id appear as fallback
     assert "abcdef12" in console.export_text()
+
+
+def test_volume_rendering_shows_untrusted_text_literally() -> None:
+    """Verify markup and terminal controls in names, paths, and errors print as plain text."""
+    # Given a volume, node, path, and error that hold markup and an escape sequence
+    console = capture_output(width=200)
+    unsafe = "[/]\x1b]52;c;eA==\x07[red]x"
+    failed = Outcome(kind=OutcomeKind.FAILED, error=unsafe)
+    registration = _registration(unsafe, node_name=unsafe, host_path=unsafe)
+
+    # When rendering the list and both result trees
+    render_list([VolumeRow(name=unsafe, nodes=[unsafe], registered=True)])
+    render_registration_results([(registration, DONE), (registration, failed)])
+    render_deletion_results([(host_volume_stub(unsafe), failed)], node_names={"n1": unsafe})
+
+    # Then every value appears literally, without the escape sequence
+    output = console.export_text()
+    assert output.count("[/][red]x") == 10
+    assert "\x1b]52" not in output

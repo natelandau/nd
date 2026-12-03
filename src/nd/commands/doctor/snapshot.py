@@ -12,9 +12,10 @@ from nclutils import pp
 from nd.binary import NomadBinary
 from nd.binary.env import NomadBinaryError
 from nd.commands._common import list_volumes_or_empty
+from nd.commands._lifecycle import compiled_job_id
 from nd.commands.doctor.findings import DoctorSnapshot
 from nd.constants import DOCTOR_COMPILE_CONCURRENCY
-from nd.jobfiles import candidates_for, discover_job_files, load_job_directories
+from nd.jobfiles import discover_job_files, load_job_directories, match_jobs_to_files
 from nd.nomad import NomadAuthError, NomadDecodeError, NomadHTTPError, NomadNotFoundError
 from nd.volumefiles import discover_volume_files, load_volume_directories
 
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nd.commands.doctor.findings import JobDrift
+    from nd.jobfiles import JobCandidate, JobFile
     from nd.nomad import NomadClient, NomadConfig
     from nd.nomad.models.job import JobListStub, JobSpec
 
@@ -35,12 +37,10 @@ async def _job_spec_or_none(client: NomadClient, job: JobListStub) -> JobSpec | 
         return None
 
 
-def _jobs_to_plan(jobs: list[JobListStub], job_file_paths: dict[str, Path]) -> list[JobListStub]:
+def _jobs_to_plan(jobs: list[JobListStub], job_files: dict[str, JobCandidate]) -> list[JobListStub]:
     """Pick the jobs whose deployed spec can drift from a file: live, file-backed, not children."""
     return [
-        job
-        for job in jobs
-        if job.status != "dead" and not job.is_child and job.name in job_file_paths
+        job for job in jobs if job.status != "dead" and not job.is_child and job.id in job_files
     ]
 
 
@@ -70,6 +70,10 @@ async def _plan_against_file(
     try:
         async with limit:
             body = await binary.compile_job(path)
+        job_id = compiled_job_id(body)
+        # The file can match by name alone, and its plan would then describe another job
+        if job_id and job_id != job.id:
+            return f"file deploys job ID {job_id}"
         response = await client.jobs.plan(body, namespace=job.namespace)
     except NomadBinaryError as exc:
         return _error_summary(exc.detail) or str(exc)
@@ -95,7 +99,7 @@ async def _plan_local_jobs(
     client: NomadClient,
     config: NomadConfig,
     jobs: list[JobListStub],
-    job_file_paths: dict[str, Path],
+    job_files: dict[str, JobCandidate],
 ) -> _DriftResults:
     """Plan every job against its local file concurrently.
 
@@ -114,7 +118,7 @@ async def _plan_local_jobs(
     results = await asyncio.gather(
         *(
             _plan_against_file(
-                client=client, binary=binary, job=job, path=job_file_paths[job.name], limit=limit
+                client=client, binary=binary, job=job, path=job_files[job.id].file.path, limit=limit
             )
             for job in jobs
         ),
@@ -134,21 +138,17 @@ async def _plan_local_jobs(
 class _LocalFiles:
     """The local job and volume files the checks compare the cluster against."""
 
-    job_file_paths: dict[str, Path]
+    job_files: list[JobFile]
     job_directories_configured: bool
-    unnamed_job_files: list[Path]
     volume_spec_names: frozenset[str]
 
 
 def _discover_local_files() -> _LocalFiles:
-    """Read the configured job and volume directories; the first file to declare a job wins."""
+    """Read the configured job and volume directories."""
     job_directories = load_job_directories()
-    job_files = discover_job_files(job_directories)
-    candidates = candidates_for(job_files)
     return _LocalFiles(
-        job_file_paths={c.name: c.file.path for c in reversed(candidates)},
+        job_files=discover_job_files(job_directories),
         job_directories_configured=bool(job_directories),
-        unnamed_job_files=[jf.path for jf in job_files if not jf.job_names],
         volume_spec_names=frozenset(
             spec.name for spec in discover_volume_files(load_volume_directories())
         ),
@@ -179,7 +179,10 @@ async def collect_snapshot(client: NomadClient, config: NomadConfig) -> DoctorSn
         asyncio.to_thread(_discover_local_files),
     )
     jobs, allocs, nodes, members, evals, volumes = listings
-    jobs_to_plan = _jobs_to_plan(jobs=jobs, job_file_paths=local_files.job_file_paths)
+    matches = match_jobs_to_files(jobs=jobs, files=local_files.job_files)
+    # Reversed so the first file to declare a job wins
+    job_files = {match.job.id: match.candidate for match in reversed(matches)}
+    jobs_to_plan = _jobs_to_plan(jobs=jobs, job_files=job_files)
     # A child runs its parent's spec, so fetching it repeats the parent's findings.
     specs, drift = await asyncio.gather(
         asyncio.gather(*(_job_spec_or_none(client, job) for job in jobs if not job.is_child)),
@@ -187,7 +190,7 @@ async def collect_snapshot(client: NomadClient, config: NomadConfig) -> DoctorSn
             client=client,
             config=config,
             jobs=jobs_to_plan,
-            job_file_paths=local_files.job_file_paths,
+            job_files=job_files,
         ),
     )
 
@@ -199,9 +202,9 @@ async def collect_snapshot(client: NomadClient, config: NomadConfig) -> DoctorSn
         members=members,
         evals=evals,
         volumes=volumes,
-        job_file_paths=local_files.job_file_paths,
+        job_files=job_files,
         job_directories_configured=local_files.job_directories_configured,
-        unnamed_job_files=local_files.unnamed_job_files,
+        unnamed_job_files=[jf.path for jf in local_files.job_files if jf.job_name is None],
         volume_spec_names=local_files.volume_spec_names,
         job_drift=drift.by_job,
         drift_not_checked=drift.not_checked,

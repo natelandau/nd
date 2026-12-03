@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import msgspec
 import pytest
 
 from nd.cli import app
@@ -35,9 +34,9 @@ def test_build_rows_classifies_cluster_state(
     """Verify files are classified by cluster state and hide_running drops only running jobs."""
     # Given files where one job runs, one is dead, and one is not deployed
     files = [
-        JobFile(path=Path("/j/web.hcl"), job_names=["web"]),
-        JobFile(path=Path("/j/db.hcl"), job_names=["db"]),
-        JobFile(path=Path("/j/new.hcl"), job_names=["new"]),
+        JobFile(path=Path("/j/web.hcl"), job_name="web"),
+        JobFile(path=Path("/j/db.hcl"), job_name="db"),
+        JobFile(path=Path("/j/new.hcl"), job_name="new"),
     ]
     jobs = [job_stub("web", status="running"), job_stub("db", status="dead")]
 
@@ -52,10 +51,10 @@ def test_build_rows_sets_link_id_for_deployed_jobs() -> None:
     """Verify a deployed job carries its Nomad ID for linking and others do not."""
     # Given a deployed job whose ID differs from its name, plus a not-deployed file
     files = [
-        JobFile(path=Path("/j/web.hcl"), job_names=["web"]),
-        JobFile(path=Path("/j/new.hcl"), job_names=["new"]),
+        JobFile(path=Path("/j/web.hcl"), job_name="web"),
+        JobFile(path=Path("/j/new.hcl"), job_name="new"),
     ]
-    jobs = [msgspec.structs.replace(job_stub("web"), id="web-prod")]
+    jobs = [job_stub("web", job_id="web-prod")]
 
     # When building rows
     rows = build_rows(files, jobs)
@@ -67,7 +66,7 @@ def test_build_rows_sets_link_id_for_deployed_jobs() -> None:
 def test_build_rows_surfaces_unresolved_job_name() -> None:
     """Verify a job file with no resolved name is surfaced as a nameless row, not dropped."""
     # Given a job file whose name could not be parsed (e.g. interpolated)
-    files = [JobFile(path=Path("/j/tpl.hcl"), job_names=[])]
+    files = [JobFile(path=Path("/j/tpl.hcl"), job_name=None)]
 
     # When building rows against an empty cluster
     rows = build_rows(files, [])
@@ -146,3 +145,16 @@ def test_list_command_json_leaves_stdout_empty_on_nomad_error(
     assert result.exit_code == 1
     assert isinstance(result.exception, NomadError)
     assert result.stdout == ""
+
+
+def test_build_rows_matches_a_job_that_sets_its_own_name() -> None:
+    """Verify a deployed job whose name differs from its file's label is not "not deployed"."""
+    # Given a file that declares web and a running job with ID web and another name
+    files = [JobFile(path=Path("/j/web.hcl"), job_name="web")]
+    jobs = [job_stub("other", job_id="web")]
+
+    # When building rows
+    rows = build_rows(files, jobs)
+
+    # Then the row shows the running job
+    assert [(r.cluster_status, r.link_id) for r in rows] == [("running", "web")]

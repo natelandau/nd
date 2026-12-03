@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from nd.jobfiles import JobCandidate
     from nd.nomad.models.agent import AgentMember
     from nd.nomad.models.allocation import AllocListStub
     from nd.nomad.models.evaluation import EvalListStub
@@ -62,9 +63,9 @@ class DoctorSnapshot:
     members: list[AgentMember]
     evals: list[EvalListStub]
     volumes: list[HostVolumeListStub]
-    job_file_paths: dict[str, Path]  # job name -> the local file that declares it
+    job_files: dict[str, JobCandidate]  # job ID -> the local file that declares the job
     job_directories_configured: bool
-    unnamed_job_files: list[Path]  # job files that name their job with a variable
+    unnamed_job_files: list[Path]  # job files whose job name is computed or unreadable
     volume_spec_names: frozenset[str]  # names of local host volume spec files
     job_drift: dict[JobListStub, JobDrift]  # plan result for each job planned against its file
     drift_not_checked: str | None  # why no job could be planned, such as a missing binary

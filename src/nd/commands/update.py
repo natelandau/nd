@@ -22,6 +22,7 @@ from nd.commands._deploy_failure import render_deploy_failure
 from nd.commands._interrupt import GracefulInterrupt, InterruptRequestedError
 from nd.commands._lifecycle import (
     DeployOutcome,
+    compiled_job_id,
     deploy_outcome,
     is_service_job,
     stop_and_wait,
@@ -30,7 +31,7 @@ from nd.commands._lifecycle import (
 )
 from nd.commands._orchestration import Severity, confirm_jobs, run_outcome_rows
 from nd.constants import INTERRUPTED_EXIT_CODE
-from nd.jobfiles import candidates_for, discover_job_files, load_job_directories
+from nd.jobfiles import discover_job_files, load_job_directories, match_jobs_to_files
 from nd.nodes import node_names_by_id
 from nd.nomad import NomadClient, NomadConfig
 from nd.nomad.errors import NomadError
@@ -43,9 +44,9 @@ from nd.ui.styles import muted
 from nd.ui.text import plural, strip_terminal_controls
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Coroutine, Sequence
 
-    from nd.jobfiles import JobFile
+    from nd.jobfiles import JobCandidate, JobFile
     from nd.nomad.models.job import JobListStub
     from nd.ui.live_panel import PanelUpdate
 
@@ -56,20 +57,45 @@ _DONE_LABEL = "updated"
 _INTERRUPTED_HINT = "Starting stopped jobs again · Ctrl-C to quit now"
 
 
+class JobIdMismatchError(Exception):
+    """Report that a file matched a running job by name but deploys another job ID."""
+
+
 @dataclass(frozen=True)
 class UpdateTarget:
-    """A running job paired with the local file that declares it.
+    """A local file paired with the running jobs it may declare.
 
     Carries both halves the recreate needs: the ``file`` to compile and register,
-    and the running ``job`` stub to stop and drain.
+    and the running ``jobs`` to stop and drain one of. Several jobs can share the file's
+    name, so the ID the file compiles to picks the one to recreate.
     """
 
     name: str
     file: JobFile
-    job: JobListStub
+    jobs: tuple[JobListStub, ...]
+
+    def running_job(self, body: bytes) -> JobListStub:
+        """Pick the running job that the compiled file replaces.
+
+        Args:
+            body: The compiled ``{"Job": {...}}`` JSON of this target's file.
+
+        Returns:
+            JobListStub: The job to stop.
+
+        Raises:
+            JobIdMismatchError: If the file deploys an ID that none of the jobs has.
+        """
+        job_id = compiled_job_id(body) or self.name
+        job = next((job for job in self.jobs if job.id == job_id), None)
+        if job is None:
+            running_ids = " or ".join(job.id for job in self.jobs)
+            msg = f"file deploys job ID {job_id}, expected running job ID {running_ids}"
+            raise JobIdMismatchError(msg)
+        return job
 
 
-def build_update_targets(files: list[JobFile], running: list[JobListStub]) -> list[UpdateTarget]:
+def build_update_targets(files: list[JobFile], jobs: list[JobListStub]) -> list[UpdateTarget]:
     """Pair each declared job that is currently running with its local file.
 
     A job running in the cluster with no local file cannot be updated (there is no
@@ -77,19 +103,20 @@ def build_update_targets(files: list[JobFile], running: list[JobListStub]) -> li
     update, so both are omitted.
 
     Args:
-        files: Discovered local job files and the names each declares.
-        running: The jobs currently running in the cluster.
+        files: Discovered local job files and the name each declares.
+        jobs: Every job in the cluster, whatever its status.
 
     Returns:
-        One target per declared job name that is also running.
+        One target per file whose job is also running.
     """
-    by_name = {job.name: job for job in running}
-    targets: list[UpdateTarget] = []
-    for candidate in candidates_for(files):
-        job = by_name.get(candidate.name)
-        if job is not None:
-            targets.append(UpdateTarget(name=candidate.name, file=candidate.file, job=job))
-    return targets
+    running: dict[JobCandidate, list[JobListStub]] = {}
+    for match in match_jobs_to_files(jobs=jobs, files=files):
+        if match.job.is_running:
+            running.setdefault(match.candidate, []).append(match.job)
+    return [
+        UpdateTarget(name=candidate.name, file=candidate.file, jobs=tuple(matched_jobs))
+        for candidate, matched_jobs in running.items()
+    ]
 
 
 def _with_stopped_marker(update: PanelUpdate, *, drained: int) -> PanelUpdate:
@@ -156,11 +183,15 @@ async def _update_one(  # noqa: PLR0913
         body = await interrupt.run_until_requested(nomad.compile_job(target.file.path))
         lifecycle = task_lifecycle(body)
         is_service = is_service_job(body)
+        # The target can match by name alone, and stopping another job cannot be undone
+        job = target.running_job(body)
         # Ctrl-C can arrive after the compile finished, and the job is still up here
         if interrupt.requested:
             raise InterruptRequestedError  # noqa: TRY301
     except (NomadBinaryError, NomadError) as exc:
         return failed(detail=f"compile failed: {exc}")
+    except JobIdMismatchError as exc:
+        return failed(detail=str(exc))
     except InterruptRequestedError:
         return DeployOutcome(
             name=target.name,
@@ -171,9 +202,7 @@ async def _update_one(  # noqa: PLR0913
 
     unregistered.add(target.name)
     # Stop and watch the drain (and optional purge) before touching the new version.
-    stopped = await stop_and_wait(
-        client, target.job, update=update, purge=purge, node_names=node_names
-    )
+    stopped = await stop_and_wait(client, job, update=update, purge=purge, node_names=node_names)
     if not stopped.workload_stopped:
         # The job is still draining or the stop errored; leaving it untouched is safer
         # than re-registering on top of a job that has not come down.
@@ -197,22 +226,32 @@ async def _update_one(  # noqa: PLR0913
         return failed(detail=f"stopped but re-deploy failed: {exc}")
     unregistered.discard(target.name)
 
+    outcome = await _watch_redeploy(
+        interrupt=interrupt,
+        name=target.name,
+        watch=watch_deploy(
+            client,
+            job.id,
+            node_names=node_names,
+            lifecycle=lifecycle,
+            update=deploy_update,
+            done_label=_DONE_LABEL,
+            is_service=is_service,
+            since_index=resp.job_modify_index,
+        ),
+    )
+    return replace(outcome, name=target.name, warnings=resp.warnings)
+
+
+async def _watch_redeploy(
+    *, interrupt: GracefulInterrupt, name: str, watch: Coroutine[object, object, DeployOutcome]
+) -> DeployOutcome:
+    """Follow a registered job's rollout, turning a Ctrl-C or an API error into its outcome."""
     try:
-        outcome = await interrupt.run_until_requested(
-            watch_deploy(
-                client,
-                target.name,
-                node_names=node_names,
-                lifecycle=lifecycle,
-                update=deploy_update,
-                done_label=_DONE_LABEL,
-                is_service=is_service,
-                since_index=resp.job_modify_index,
-            )
-        )
+        return await interrupt.run_until_requested(watch)
     except InterruptRequestedError:
-        outcome = DeployOutcome(
-            name=target.name,
+        return DeployOutcome(
+            name=name,
             severity=Severity.WARN,
             label="registered",
             detail="registered again, rollout not watched",
@@ -221,8 +260,12 @@ async def _update_one(  # noqa: PLR0913
         # watch_deploy polls the cluster, so a transient error here would otherwise
         # escape and crash the concurrent panel, killing every sibling job's watch.
         # The job is already registered, so report the watch failure rather than raise.
-        return failed(detail=f"re-registered but watch failed: {exc}")
-    return replace(outcome, warnings=resp.warnings)
+        return deploy_outcome(
+            name,
+            Severity.FAIL,
+            done_label=_DONE_LABEL,
+            detail=f"re-registered but watch failed: {exc}",
+        )
 
 
 app = command_app()
@@ -274,9 +317,7 @@ async def _run(*, job_arg: str | None, no_purge: bool, force: bool, dry_run: boo
     files = discover_job_files(load_job_directories())
     config = NomadConfig.resolve()
     async with NomadClient(config) as client:
-        jobs = await client.jobs.list()
-        running = [j for j in jobs if j.is_running]
-        targets_all = build_update_targets(files, running)
+        targets_all = build_update_targets(files=files, jobs=await client.jobs.list())
         if not targets_all:
             pp.info("No running jobs have a local job file to update.")
             return 0
@@ -304,11 +345,36 @@ async def _run(*, job_arg: str | None, no_purge: bool, force: bool, dry_run: boo
             return 1
 
         if dry_run:
-            for t in targets:
-                pp.dryrun(f"would recreate {t.name} ({t.file.path})")
-            return 0
+            return await _report_dry_run(targets=targets, nomad=nomad)
 
         return await _recreate(client, targets, nomad=nomad, purge=purge, ui=WebUi(config.ui_base))
+
+
+async def _report_dry_run(*, targets: list[UpdateTarget], nomad: NomadBinary) -> int:
+    """Print what a real update would do for each target, including the ones it would refuse.
+
+    Returns the exit code: 0 when every target would be recreated, otherwise 1.
+    """
+
+    async def refusal(target: UpdateTarget) -> str | None:
+        try:
+            target.running_job(await nomad.compile_job(target.file.path))
+        except (NomadBinaryError, NomadError) as exc:
+            return f"compile failed: {exc}"
+        except JobIdMismatchError as exc:
+            return str(exc)
+        return None
+
+    refusals = await asyncio.gather(*(refusal(target) for target in targets))
+    for target, reason in zip(targets, refusals, strict=True):
+        if reason is None:
+            pp.dryrun(f"would recreate {target.name} ({target.file.path})")
+        else:
+            pp.error(
+                f"would not recreate {target.name} ({target.file.path})",
+                details=[strip_terminal_controls(reason)],
+            )
+    return 1 if any(reason is not None for reason in refusals) else 0
 
 
 async def _recreate(

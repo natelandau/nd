@@ -195,6 +195,19 @@ def task_lifecycle(body: bytes) -> TaskLifecycle:
     return lifecycle
 
 
+def compiled_job_id(body: bytes) -> str:
+    """Read the ID a compiled job registers under, which its file can set apart from the label.
+
+    Args:
+        body: The compiled ``{"Job": {...}}`` JSON from ``nomad job run -output``.
+
+    Returns:
+        str: The job ID, or an empty string when the spec holds none.
+    """
+    payload = decode_json(data=body, type_=JobRegisterPayload)
+    return payload.job.id if payload.job else ""
+
+
 def is_service_job(body: bytes) -> bool:
     """Report whether a compiled job spec is a service job, to pick how its deploy is watched.
 

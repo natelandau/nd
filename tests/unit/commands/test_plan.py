@@ -26,24 +26,6 @@ def test_plan_no_job_files_exits_clean(typer_runner) -> None:
 
 
 @pytest.mark.usefixtures("interactive_session")
-def test_plan_validates_and_plans_each_file_once(
-    job_files: Callable[..., Path], fake_nomad_binary: MagicMock, typer_runner
-) -> None:
-    """Verify a file declaring several jobs is validated and planned once, not per job."""
-    # Given one file that declares two jobs, both selected
-    path = job_files("app.hcl", "app-web", "app-worker")
-    nomad = fake_nomad_binary
-
-    # When planning both of its jobs
-    result = typer_runner.invoke(app, ["plan"])
-
-    # Then the file is validated and planned exactly once and the command succeeds
-    assert result.exit_code == 0
-    nomad.validate.assert_called_once_with(path)
-    nomad.plan.assert_called_once_with(path)
-
-
-@pytest.mark.usefixtures("interactive_session")
 def test_plan_validation_failure_exits_non_zero_and_plans_the_rest(
     job_files: Callable[..., Path], fake_nomad_binary: MagicMock, typer_runner
 ) -> None:
@@ -67,6 +49,22 @@ def test_plan_validation_failure_exits_non_zero_and_plans_the_rest(
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     nomad.plan.assert_called_once_with(good)
+
+
+def test_plan_with_changes_present_exits_zero(
+    job_files: Callable[..., Path], fake_nomad_binary: MagicMock, typer_runner
+) -> None:
+    """Verify a plan that reports pending changes is a success, not a failure."""
+    # Given a valid job file whose plan exits 1 because allocations change
+    path = job_files("web.hcl", "web")
+    fake_nomad_binary.plan.return_value = 1
+
+    # When planning it
+    result = typer_runner.invoke(app, ["plan", "web"])
+
+    # Then the file is planned and the command succeeds
+    assert result.exit_code == 0
+    fake_nomad_binary.plan.assert_called_once_with(path)
 
 
 def test_plan_missing_binary_exits_non_zero(job_files: Callable[..., Path], typer_runner) -> None:

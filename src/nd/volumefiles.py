@@ -9,7 +9,8 @@ import hcl2
 from lark.exceptions import LarkError
 from nclutils import pp
 
-from nd.jobfiles import find_spec_files, is_job_file
+from nd.hcl import find_job_block, is_literal_name
+from nd.jobfiles import find_spec_files
 from nd.nomad.config import load_config_directories
 
 if TYPE_CHECKING:
@@ -70,13 +71,14 @@ def parse_volume_spec(path: Path) -> VolumeSpec | None:
     skipped rather than failing discovery.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        # hcl2 rejects a byte-order mark; utf-8-sig drops one when present
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         pp.debug(f"Skipping {path}: not readable ({exc})")
         return None
     # Job files skip the HCL parse: it is the slow step, and job specs often use
     # syntax python-hcl2 rejects.
-    if is_job_file(text):
+    if find_job_block(text) is not None:
         return None
     try:
         data: dict[str, Any] = hcl2.loads(text)
@@ -86,9 +88,8 @@ def parse_volume_spec(path: Path) -> VolumeSpec | None:
 
     spec_type = _unquote(data.get("type"))
     spec_name = _unquote(data.get("name"))
-    # An unresolved interpolation cannot be registered as a literal volume name, so a
-    # spec with an interpolated name is skipped (mirrors jobfiles name handling).
-    if spec_type != "host" or not spec_name or "${" in str(spec_name):
+    # A computed name cannot be registered as a literal volume name
+    if spec_type != "host" or not spec_name or not is_literal_name(str(spec_name)):
         return None
 
     capabilities = [

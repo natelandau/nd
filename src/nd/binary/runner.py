@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
     from nd.nomad.config import NomadConfig
 
+# Nomad exits 1 when the plan creates or destroys allocations, which is not an error
+_PLAN_SUCCESS_EXIT_CODES = (0, 1)
+
 
 class NomadBinary:
     """The local `nomad` CLI, bound to one cluster's connection settings.
@@ -65,8 +68,7 @@ class NomadBinary:
         """Validate every job file concurrently before acting on any of them.
 
         Use this to reject a batch up front, so a bad spec fails the command before any
-        job is registered or stopped. Duplicate paths (several jobs in one file) are
-        validated once.
+        job is registered or stopped. Duplicate paths are validated once.
 
         Args:
             paths: Job files to validate, possibly with repeats.
@@ -87,10 +89,15 @@ class NomadBinary:
     def plan(self, file: Path) -> int:
         """Preview a job with `nomad job plan`, streaming its output verbatim.
 
-        Returns the binary's exit code (1 means changes are present, 0 means none).
+        Use the plan API (``client.jobs.plan``) instead to learn whether the job changes: an
+        in-place change, such as a meta edit, creates no allocation and exits 0.
+
+        Returns:
+            int: The binary's exit code. 0 means no allocations created or destroyed, and 1
+                means some are.
 
         Raises:
-            NomadBinaryError: If the binary cannot be launched.
+            NomadBinaryError: If the binary cannot be launched or cannot determine the plan.
         """
         try:
             result = run_command(
@@ -100,6 +107,9 @@ class NomadBinary:
             detail = _stderr(exc)
             msg = f"`nomad job plan {file}` could not run: {detail}"
             raise NomadBinaryError(msg, detail=detail) from exc
+        if result.returncode not in _PLAN_SUCCESS_EXIT_CODES:
+            msg = f"`nomad job plan {file}` failed: expected exit code 0 or 1, got {result.returncode}"
+            raise NomadBinaryError(msg)
         return result.returncode
 
     def compile_to_json(self, file: Path) -> bytes:

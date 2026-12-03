@@ -6,7 +6,7 @@ import httpx  # respx-bundled; used to build sequenced mock responses
 import pytest
 import respx
 
-from nd.nomad import NomadClient, NomadDecodeError
+from nd.nomad import NomadClient, NomadDecodeError, NomadHTTPError
 from tests.builders import alloc_stub, deployment, job_spec, job_stub, to_payload
 from tests.helpers import NOMAD_TEST_ADDR, run_with_client
 
@@ -225,3 +225,32 @@ def test_plan_rejects_body_without_job_id():
     # Then a decode error names the problem
     with pytest.raises(NomadDecodeError, match="no job ID"):
         run_with_client(lambda client: client.jobs.plan(b'{"Job": null}'))
+
+
+@pytest.mark.parametrize(
+    ("call", "suffix"),
+    [
+        pytest.param(lambda jobs: jobs.get("a/b?c#d"), "", id="get"),
+        pytest.param(lambda jobs: jobs.stop("a/b?c#d"), "", id="stop"),
+        pytest.param(lambda jobs: jobs.allocations("a/b?c#d"), "/allocations", id="allocations"),
+        pytest.param(
+            lambda jobs: anext(jobs.watch_allocations("a/b?c#d", wait_seconds=1)),
+            "/allocations",
+            id="watch-allocations",
+        ),
+        pytest.param(lambda jobs: jobs.deployments("a/b?c#d"), "/deployments", id="deployments"),
+        pytest.param(lambda jobs: jobs.plan(b'{"Job": {"ID": "a/b?c#d"}}'), "/plan", id="plan"),
+    ],
+)
+def test_job_requests_encode_the_job_id(httpx2_mock: respx.Router, call, suffix: str):
+    """Verify reserved characters in a job ID stay in the path instead of changing the request."""
+    # Given an agent that rejects every request
+    route = httpx2_mock.route().respond(status_code=404)
+
+    # When requesting a job whose ID holds reserved characters
+    with pytest.raises(NomadHTTPError):
+        run_with_client(lambda client: call(client.jobs))
+
+    # Then the whole ID is one encoded path segment
+    path = route.calls.last.request.url.raw_path.split(b"?")[0]
+    assert path == f"/v1/job/a%2Fb%3Fc%23d{suffix}".encode()

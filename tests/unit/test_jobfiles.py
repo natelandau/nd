@@ -10,43 +10,11 @@ from nd.jobfiles import (
     JobFile,
     candidates_for,
     discover_job_files,
-    extract_job_names,
     find_spec_files,
-    is_job_file,
     load_job_directories,
+    match_jobs_to_files,
 )
-
-
-def test_extract_job_names_multiple_blocks() -> None:
-    """Verify every job block name is extracted in order, deduplicated."""
-    # Given an HCL file with two job blocks
-    text = 'job "web" {\n}\njob   "worker" {\n}\njob "web" {}\n'
-    # When
-    names = extract_job_names(text)
-    # Then
-    assert names == ["web", "worker"]
-
-
-def test_extract_job_names_ignores_interpolated() -> None:
-    """Verify an interpolated job name is skipped rather than parsed incorrectly."""
-    text = 'job "${var.name}" {\n}\njob "static" {}\n'
-    assert extract_job_names(text) == ["static"]
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        pytest.param('job "web" {}', True, id="literal-name"),
-        pytest.param('job "${var.name}" {\n}', True, id="interpolated-name"),
-        pytest.param('type = "host"\nname = "data"', False, id="volume-spec"),
-    ],
-)
-def test_is_job_file_detects_literal_and_interpolated(*, text: str, expected: bool) -> None:
-    """Verify is_job_file recognizes job blocks with literal or interpolated names."""
-    # Given job-block or non-job text
-    # When classifying it
-    # Then only a job block counts as a job file
-    assert is_job_file(text) is expected
+from tests.builders import job_stub
 
 
 def test_discover_job_files_excludes_non_job_specs(tmp_path: Path) -> None:
@@ -69,13 +37,25 @@ def test_discover_job_files_scans_existing_dirs(tmp_path: Path) -> None:
     d = tmp_path / "jobs"
     d.mkdir()
     (d / "web.hcl").write_text('job "web" {}', encoding="utf-8")
-    (d / "batch.nomad").write_text('job "batch" {}', encoding="utf-8")
+    (d / "batch.nomad").write_text("  job batch {}", encoding="utf-8")
     (d / "notes.txt").write_text("ignore me", encoding="utf-8")
     # When
     files = discover_job_files([d])
     # Then
-    names = {jf.path.name: jf.job_names for jf in files}
-    assert names == {"web.hcl": ["web"], "batch.nomad": ["batch"]}
+    names = {jf.path.name: jf.job_name for jf in files}
+    assert names == {"web.hcl": "web", "batch.nomad": "batch"}
+
+
+def test_discover_job_files_accepts_byte_order_mark(tmp_path: Path) -> None:
+    """Verify a job file saved with a byte-order mark is discovered."""
+    # Given a job file that starts with a byte-order mark
+    (tmp_path / "web.hcl").write_text('job "web" {}', encoding="utf-8-sig")
+
+    # When discovering
+    files = discover_job_files([tmp_path])
+
+    # Then the job is found
+    assert [jf.job_name for jf in files] == ["web"]
 
 
 def test_load_job_directories_reads_table(tmp_path: Path) -> None:
@@ -118,35 +98,61 @@ def test_find_spec_files_skips_missing_directory(tmp_path: Path) -> None:
     assert files == [d / "web.hcl"]
 
 
-def test_candidates_for_flattens_names() -> None:
-    """Verify each job name in each file becomes its own candidate."""
-    # Given one file with two jobs and one with a single job
+def test_candidates_for_skips_unnamed_files() -> None:
+    """Verify each named file becomes a candidate and an unnamed file does not."""
+    # Given one file with a job name and one whose name is computed
     files = [
-        JobFile(path=Path("/j/a.hcl"), job_names=["web", "worker"]),
-        JobFile(path=Path("/j/b.hcl"), job_names=["db"]),
+        JobFile(path=Path("/j/a.hcl"), job_name="web"),
+        JobFile(path=Path("/j/b.hcl"), job_name=None),
     ]
 
     # When computing candidates
     cands = candidates_for(files)
 
-    # Then every name becomes a candidate tied to its file, in order
-    assert [(c.name, c.file.path.name) for c in cands] == [
-        ("web", "a.hcl"),
-        ("worker", "a.hcl"),
-        ("db", "b.hcl"),
-    ]
+    # Then only the named job is a candidate, tied to its file
+    assert [(c.name, c.file.path.name) for c in cands] == [("web", "a.hcl")]
 
 
 def test_candidates_for_excludes_running() -> None:
     """Verify already-running job names are filtered out of run candidates."""
     # Given two job files, one whose job is already running
     files = [
-        JobFile(path=Path("/j/a.hcl"), job_names=["web", "worker"]),
-        JobFile(path=Path("/j/b.hcl"), job_names=["db"]),
+        JobFile(path=Path("/j/a.hcl"), job_name="web"),
+        JobFile(path=Path("/j/b.hcl"), job_name="db"),
     ]
 
     # When computing candidates excluding running names
     cands = candidates_for(files, exclude_names={"web"})
 
     # Then only the not-running job names are returned
-    assert sorted(c.name for c in cands) == ["db", "worker"]
+    assert [c.name for c in cands] == ["db"]
+
+
+@pytest.mark.parametrize(
+    ("cluster", "expected"),
+    [
+        pytest.param([("web", "web")], [("web", "web")], id="same-id-and-name"),
+        pytest.param([("web", "other")], [("web", "web")], id="name-set-in-job"),
+        pytest.param([("web-prod", "web")], [("web", "web-prod")], id="id-set-in-job"),
+        pytest.param([("x", "web"), ("web", "other")], [("web", "web")], id="id-wins-over-name"),
+        pytest.param([("api", "web")], [("api", "api")], id="job-belongs-to-one-file"),
+        pytest.param([("x", "y")], [], id="no-file"),
+    ],
+)
+def test_match_jobs_to_files(
+    cluster: list[tuple[str, str]], expected: list[tuple[str, str]]
+) -> None:
+    """Verify a cluster job matches the file that declares its ID, or else its name."""
+    # Given files that declare web and api, one unnamed file, and jobs with IDs and names
+    files = [
+        JobFile(path=Path("/j/web.hcl"), job_name="web"),
+        JobFile(path=Path("/j/api.hcl"), job_name="api"),
+        JobFile(path=Path("/j/unnamed.hcl"), job_name=None),
+    ]
+    jobs = [job_stub(name, job_id=job_id) for job_id, name in cluster]
+
+    # When matching them
+    matches = match_jobs_to_files(jobs=jobs, files=files)
+
+    # Then each match pairs a declared name with one cluster job
+    assert [(match.candidate.name, match.job.id) for match in matches] == expected
