@@ -24,7 +24,7 @@ from nd.constants import (
     TASK_RUNNING_STATE,
 )
 from nd.nomad import NomadDecodeError, NomadError
-from nd.ui.text import strip_terminal_controls, untrusted_markup
+from nd.ui.text import strip_terminal_controls
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
@@ -113,15 +113,15 @@ async def alloc_snapshots(
             delay = backoff_delay(failures)
             failures += 1
             pp.debug(
-                f"Retrying the allocation watch of {untrusted_markup(job_id)} in {delay}s "
-                f"after: {untrusted_markup(str(exc))}"
+                f"Retrying the allocation watch of {strip_terminal_controls(job_id)} in {delay}s "
+                f"after: {strip_terminal_controls(str(exc))}"
             )
             # Once the backoff is at its longest the error is likely lasting, so say once
             # that the view can no longer end by itself
             if failures >= len(LOGS_RECONNECT_DELAYS_SECONDS) and not warned:
                 warned = True
                 pp.warning(
-                    f"{WATCH_FAILED_WARNING.format(job=untrusted_markup(job_id))}. The view "
+                    f"{WATCH_FAILED_WARNING.format(job=strip_terminal_controls(job_id))}. The view "
                     "keeps following, but misses tasks that start or stop until it can watch "
                     "again.",
                     details=[strip_terminal_controls(str(exc))],

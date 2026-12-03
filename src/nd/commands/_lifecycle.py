@@ -21,7 +21,7 @@ from nd.nomad.errors import NomadDecodeError, NomadError
 from nd.nomad.models import decode_json
 from nd.nomad.models.job import JobRegisterPayload
 from nd.ui.alloc_rows import alloc_children
-from nd.ui.text import untrusted_markup
+from nd.ui.text import strip_terminal_controls, untrusted_markup
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -77,8 +77,8 @@ async def pause_after_decode_error(subject: str, error: NomadDecodeError) -> Non
         error: The decode error.
     """
     pp.debug(
-        f"{untrusted_markup(subject)}: skipping a poll after a transient decode error: "
-        f"{untrusted_markup(str(error))}"
+        f"{strip_terminal_controls(subject)}: skipping a poll after a transient decode error: "
+        f"{strip_terminal_controls(str(error))}"
     )
     await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
@@ -346,7 +346,7 @@ def phase_text(allocs: list[AllocListStub], *, pending: int) -> str:
         pending: How many of them are not yet terminal.
 
     Returns:
-        str: The phase text for the job's row.
+        str: The phase for the job's row, as Rich markup.
     """
     if not allocs:
         return "stopping"
@@ -355,7 +355,7 @@ def phase_text(allocs: list[AllocListStub], *, pending: int) -> str:
         # These are the tasks still alive mid-drain (shutdown-delay or post-stop
         # cleanup tasks); "waiting on" reads with the stop rather than implying the
         # task is happily running.
-        return "waiting on: " + ", ".join(names)
+        return "waiting on: " + untrusted_markup(", ".join(names))
     return f"draining {pending} allocs" if pending else "stopping"
 
 

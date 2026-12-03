@@ -35,7 +35,7 @@ from nd.constants import (
 )
 from nd.nomad import NomadError, NomadNotFoundError
 from nd.targets import SelectionError
-from nd.ui.text import untrusted_markup
+from nd.ui.text import strip_terminal_controls
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -247,8 +247,8 @@ class _MergedView:
         except NomadError as exc:
             # The watch retries a lasting failure, so the check runs again on its next snapshot
             pp.debug(
-                f"Could not check whether job {untrusted_markup(self._job.name)} was purged: "
-                f"{untrusted_markup(str(exc))}"
+                f"Could not check whether job {strip_terminal_controls(self._job.name)} was purged: "
+                f"{strip_terminal_controls(str(exc))}"
             )
         return False
 
@@ -405,7 +405,7 @@ class _MergedView:
         await run_log_view(
             self._queue, line_filter=self._line_filter, formatter=self._formatter, drive=drive
         )
-        pp.info(JOB_PURGED_MESSAGE.format(job=untrusted_markup(self._job.name)))
+        pp.info(JOB_PURGED_MESSAGE.format(job=strip_terminal_controls(self._job.name)))
 
 
 async def _tasks_by_group(
@@ -488,7 +488,7 @@ async def run_merged(
             if plan.follow or plan.failed_tail:
                 await view.print_tails(plan, count=tail, live=True)
             else:
-                pp.info(f"No live or failed allocations of {untrusted_markup(job.name)}")
+                pp.info(f"No live or failed allocations of {strip_terminal_controls(job.name)}")
             return
         await view.print_tails(plan, count=LOGS_BACKLOG_LINES, live=False)
         await view.follow(allocs, snapshots)
