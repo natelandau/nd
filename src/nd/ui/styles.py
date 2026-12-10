@@ -30,16 +30,46 @@ STATUS_STYLE: dict[str, str] = {
     "cancelled": "red",
 }
 
+# Glyph and color of each terminal command outcome, keyed by a stable severity name.
+_OUTCOME_GLYPH_STYLE: dict[str, tuple[str, str]] = {
+    "ok": ("✓", "green"),
+    "warn": ("⚠", "yellow"),
+    "fail": ("✗", "red"),
+}
 # Outcome glyphs for terminal command results, keyed by a stable severity name.
 OUTCOME_GLYPH: dict[str, str] = {
-    "ok": "[green]✓[/]",
-    "warn": "[yellow]⚠[/]",
-    "fail": "[red]✗[/]",
+    name: f"[{style}]{glyph}[/]" for name, (glyph, style) in _OUTCOME_GLYPH_STYLE.items()
 }
 
 
 # Status dot before a host name or the cluster health verdict, colored by the caller.
 STATUS_DOT = "●"
+
+
+def mark(glyph: str, style: str) -> str:
+    """Build a cell template that puts a colored glyph before a label.
+
+    Args:
+        glyph: The glyph shown before the label.
+        style: The Rich style of the glyph and the label.
+
+    Returns:
+        str: Markup with one ``{}`` placeholder; fill the label with ``.format()``.
+    """
+    return f"[{style}]{glyph} {{}}[/]"
+
+
+# Settled outcomes:
+MARK_OK = mark(*_OUTCOME_GLYPH_STYLE["ok"])
+MARK_FAILED = mark(*_OUTCOME_GLYPH_STYLE["fail"])
+MARK_NEUTRAL = mark("•", "dim")
+MARK_UNKNOWN = mark("?", "dim")
+# A difference between the cluster and a local file, and what applying it adds or removes:
+MARK_ADDED = mark("+", "green")
+MARK_CHANGED = mark("~", "yellow")
+MARK_REMOVED = mark("-", "red")
+MARK_TO_ADD = mark("+", "cyan")
+MARK_TO_REMOVE = mark("-", "cyan")
 
 
 # Statuses that mean a workload has finished stopping cleanly, rendered as green

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ssl
 from contextlib import asynccontextmanager, contextmanager
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Self
 
 import httpx2
@@ -12,6 +13,7 @@ from nd.constants import BLOCKING_QUERY_TIMEOUT_MARGIN_SECONDS
 from nd.nomad.errors import (
     NomadAuthError,
     NomadBadRequestError,
+    NomadConflictError,
     NomadConnectionError,
     NomadDecodeError,
     NomadHTTPError,
@@ -60,11 +62,13 @@ class AsyncTransport:
             raise NomadConnectionError(msg) from exc
 
     @staticmethod
-    async def _raise_for_status(method: str, path: str, response: httpx2.Response) -> None:
+    async def _raise_for_status(
+        method: str, path: str, response: httpx2.Response, *, redact_conflict_body: bool = False
+    ) -> None:
         if not response.is_success:
             # A streamed body is not read yet, and the error carries it
             await response.aread()
-            raise _http_error(method, path, response)
+            raise _http_error(method, path, response, redact_conflict_body=redact_conflict_body)
 
     async def request(
         self,
@@ -75,12 +79,16 @@ class AsyncTransport:
         json: Any = None,  # noqa: ANN401
         content: bytes | None = None,
         request_timeout: float | None = None,
+        redact_conflict_body: bool = False,
     ) -> httpx2.Response:
         """Perform a request, raising typed errors on failure.
 
         Pass ``content`` instead of ``json`` to send an already-encoded JSON body as is.
         Pass ``request_timeout`` for a request that Nomad holds open on purpose, such as a blocking
         query, so the configured timeout cannot cut it short; None keeps the configured one.
+        Pass ``redact_conflict_body`` for an endpoint whose 409 response holds secrets, such as a
+        variable's items: a 409 error message then leaves the body out, while ``body`` still holds
+        it. Every other status keeps Nomad's error text in the message.
 
         Raises:
             NomadConnectionError: If the agent is unreachable.
@@ -98,7 +106,9 @@ class AsyncTransport:
                 timeout=httpx2.USE_CLIENT_DEFAULT if request_timeout is None else request_timeout,
                 extensions=self._extensions,
             )
-        await self._raise_for_status(method, path, response)
+        await self._raise_for_status(
+            method, path, response, redact_conflict_body=redact_conflict_body
+        )
         return response
 
     async def blocking_request(
@@ -232,14 +242,19 @@ _STATUS_ERRORS: dict[int, type[NomadHTTPError]] = {
     400: NomadBadRequestError,
     403: NomadAuthError,
     404: NomadNotFoundError,
+    409: NomadConflictError,
 }
 
 
-def _http_error(method: str, path: str, response: httpx2.Response) -> NomadHTTPError:
+def _http_error(
+    method: str, path: str, response: httpx2.Response, *, redact_conflict_body: bool
+) -> NomadHTTPError:
     """Map a non-2xx response to the matching typed exception."""
     status = response.status_code
     body = response.text
-    message = f"Nomad {method} {path} returned {status}: {body}"
+    message = f"Nomad {method} {path} returned {status}"
+    if not (redact_conflict_body and status == HTTPStatus.CONFLICT):
+        message = f"{message}: {body}"
     error_cls = _STATUS_ERRORS.get(status) or (
         NomadServerError if status >= 500 else NomadHTTPError  # noqa: PLR2004
     )

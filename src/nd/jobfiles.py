@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from nclutils import pp
 from nclutils.fs import find_files
 
-from nd.constants import JOB_FILE_GLOBS
+from nd.constants import JOB_FILE_EXCLUDED_SUFFIXES, JOB_FILE_GLOBS
 from nd.hcl import find_job_block
 from nd.nomad.config import load_config_directories
 
@@ -99,24 +99,34 @@ def match_jobs_to_files(*, jobs: list[JobListStub], files: list[JobFile]) -> lis
     ]
 
 
-def find_spec_files(directories: list[Path]) -> list[Path]:
-    """List the Nomad spec files (``*.hcl``/``*.nomad``) in the given directories.
+def find_spec_files(
+    directories: list[Path],
+    *,
+    globs: list[str] = JOB_FILE_GLOBS,
+    exclude_suffixes: tuple[str, ...] = JOB_FILE_EXCLUDED_SUFFIXES,
+) -> list[Path]:
+    """List the Nomad spec files in the given directories.
 
-    Use for job and volume discovery alike, since both kinds share these extensions
-    and are told apart by content. A directory listed twice is scanned once, and a
-    missing directory contributes no files.
+    The defaults find job and volume files (``*.hcl``/``*.nomad``), which share these
+    extensions and are told apart by content, and leave out variable specs. A directory
+    listed twice, or a file found through two directories, is listed once, and a missing
+    directory contributes no files.
 
     Args:
         directories: Directories to search, in configured order.
+        globs: File name patterns to match.
+        exclude_suffixes: File name endings to leave out.
 
     Returns:
         list[Path]: Matching files, sorted by path.
     """
-    unique_directories = dict.fromkeys(directories)
     return sorted(
-        path
-        for directory in unique_directories
-        for path in find_files(path=directory, globs=JOB_FILE_GLOBS)
+        {
+            path
+            for directory in dict.fromkeys(directories)
+            for path in find_files(path=directory, globs=globs)
+            if not path.name.endswith(exclude_suffixes)
+        }
     )
 
 

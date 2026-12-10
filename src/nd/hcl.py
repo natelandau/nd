@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any, TypeGuard
 
 _IDENTIFIER_RE = re.compile(r"[^\W\d][\w-]*")
 _SPACE_OR_COMMENT_RE = re.compile(
@@ -14,6 +15,8 @@ _HEREDOC_START_RE = re.compile(r"<<-?([^\W\d][\w-]*)\r?\n")
 _JOB_TEXT_RE = re.compile(r'^[^\S\n]*job[^\S\n]+(?:"[^"\n]*"|[^\W\d][\w-]*)\s*\{', re.MULTILINE)
 _TEMPLATE_OPENERS = ("${", "%{")
 _ESCAPED_TEMPLATE_OPENERS = ("$${", "%%{")
+# Minimum length for a quoted string (opening quote + content + closing quote)
+_MIN_QUOTED_LENGTH = 2
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,37 @@ class _Template:
     """An open ``${...}`` or ``%{...}`` template and its count of open braces."""
 
     open_braces: int = 1
+
+
+def first_block(value: Any) -> Any:  # noqa: ANN401
+    """Unwrap python-hcl2's single-element block list into the block dict.
+
+    python-hcl2 represents a `parameters {}` / `capability {}` block as a one-element
+    list, so the actual mapping lives at index 0.
+    """
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def is_quoted(value: object) -> TypeGuard[str]:
+    """Check that python-hcl2 returned `value` as a quoted string's source text, quotes included.
+
+    python-hcl2 returns a quoted string or heredoc wrapped in double quotes, and an expression
+    or a non-string value without them, so this tells a literal from the rest.
+    """
+    return (
+        isinstance(value, str) and len(value) >= _MIN_QUOTED_LENGTH and value[0] == value[-1] == '"'
+    )
+
+
+def unquote(value: Any) -> Any:  # noqa: ANN401
+    """Unquote a string value parsed by hcl2, preserving non-strings.
+
+    python-hcl2 represents quoted HCL strings with their quote characters included,
+    so we strip them to get the actual string value.
+    """
+    return value[1:-1] if is_quoted(value) else value
 
 
 def is_literal_name(name: str) -> bool:
@@ -121,10 +155,10 @@ class _JobBlockScanner:
         if self._read_identifier() != "job":
             return None
         self._skip_gap()
-        is_quoted = self._text.startswith('"', self._position)
-        name = self._read_quoted_string() if is_quoted else self._read_identifier()
+        label_is_quoted = self._text.startswith('"', self._position)
+        name = self._read_quoted_string() if label_is_quoted else self._read_identifier()
         if name is None:
-            if is_quoted:
+            if label_is_quoted:
                 # An unclosed template in the label hides the rest of this same line
                 self._mark_unreliable(line_start)
             return None

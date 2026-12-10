@@ -7,6 +7,7 @@ _EXPECTED_ALL = {
     "NomadConfig",
     "NomadError",
     "NomadConfigError",
+    "NomadConflictError",
     "NomadConnectionError",
     "NomadDecodeError",
     "NomadHTTPError",
@@ -15,6 +16,8 @@ _EXPECTED_ALL = {
     "NomadNotFoundError",
     "NomadLogNotFoundError",
     "NomadServerError",
+    "VariableConflictError",
+    "VariableLockedError",
 }
 
 

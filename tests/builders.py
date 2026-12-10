@@ -61,6 +61,7 @@ from nd.nomad.models.stats import (
     TaskAllocatedResources,
     TaskResourceUsage,
 )
+from nd.nomad.models.variable import Variable, VariableMetadata
 from nd.nomad.models.volume import HostVolumeListStub
 from nd.volumefiles import VolumeSpec
 from tests.helpers import NOMAD_TEST_ADDR
@@ -436,6 +437,44 @@ def host_volume_stub(
     """
     return HostVolumeListStub(
         id=volume_id or f"{name}:{node_id}", name=name, node_id=node_id, state=state
+    )
+
+
+def variable_metadata(
+    path: str, *, namespace: str = "default", modify_index: int = 10
+) -> VariableMetadata:
+    """Build a variable's metadata.
+
+    Returns:
+        VariableMetadata: The metadata.
+    """
+    return VariableMetadata(
+        namespace=namespace,
+        path=path,
+        create_index=5,
+        modify_index=modify_index,
+        create_time=1_700_000_000_000_000_000,
+        modify_time=1_700_000_100_000_000_000,
+    )
+
+
+def variable(
+    path: str, items: dict[str, str], *, namespace: str = "default", modify_index: int = 10
+) -> Variable:
+    """Build a variable with the given items.
+
+    Returns:
+        Variable: The variable.
+    """
+    meta = variable_metadata(path, namespace=namespace, modify_index=modify_index)
+    return Variable(
+        namespace=meta.namespace,
+        path=meta.path,
+        create_index=meta.create_index,
+        modify_index=meta.modify_index,
+        create_time=meta.create_time,
+        modify_time=meta.modify_time,
+        items=items,
     )
 
 

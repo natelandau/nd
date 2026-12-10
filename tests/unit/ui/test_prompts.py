@@ -160,3 +160,30 @@ def test_clear_prompt_line_writes_escape_when_terminal(mocker) -> None:
     # Then it writes the cursor-up and erase-to-end sequence
     assert "\x1b[2A" in buffer.getvalue()
     assert "\x1b[J" in buffer.getvalue()
+
+
+def test_prompt_secret_requires_terminal(monkeypatch) -> None:
+    """Verify prompt_secret refuses to run off a terminal and names the remedy."""
+    # Given: a session that cannot prompt
+    monkeypatch.setattr(prompts, "can_prompt", lambda: False)
+
+    # When / Then
+    with pytest.raises(prompts.PromptUnavailableError, match="pass KEY=VALUE"):
+        asyncio.run(prompts.prompt_secret("Value for a", remedy="pass KEY=VALUE"))
+
+
+def test_prompt_secret_returns_typed_value(monkeypatch) -> None:
+    """Verify prompt_secret returns what getpass reads on a terminal."""
+    # Given: a terminal and a getpass that records its prompt
+    asked: list[str] = []
+    monkeypatch.setattr(prompts, "can_prompt", lambda: True)
+    monkeypatch.setattr(
+        prompts.getpass, "getpass", lambda prompt: asked.append(prompt) or "hunter2"
+    )
+
+    # When
+    result = asyncio.run(prompts.prompt_secret("Value for a", remedy="pass KEY=VALUE"))
+
+    # Then
+    assert result == "hunter2"
+    assert asked == ["Value for a: "]

@@ -24,6 +24,7 @@ from nd.targets.selection import (
     resolve_targets,
     select_candidates,
     select_one_candidate,
+    select_target,
     select_targets,
 )
 
@@ -43,5 +44,6 @@ __all__ = [
     "resolve_task_in_every_alloc",
     "select_candidates",
     "select_one_candidate",
+    "select_target",
     "select_targets",
 ]

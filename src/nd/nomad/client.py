@@ -12,6 +12,7 @@ from nd.nomad.resources.jobs import JobsResource
 from nd.nomad.resources.nodes import NodesResource
 from nd.nomad.resources.status import StatusResource
 from nd.nomad.resources.system import SystemResource
+from nd.nomad.resources.variables import VariablesResource
 from nd.nomad.resources.volumes import VolumesResource
 from nd.nomad.transport import AsyncTransport
 
@@ -33,6 +34,7 @@ class NomadClient:
         self.evaluations = EvaluationsResource(self._transport)
         self.system = SystemResource(self._transport)
         self.volumes = VolumesResource(self._transport)
+        self.variables = VariablesResource(self._transport)
 
     async def aclose(self) -> None:
         """Close the underlying transport."""

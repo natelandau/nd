@@ -58,6 +58,17 @@ def test_discover_job_files_accepts_byte_order_mark(tmp_path: Path) -> None:
     assert [jf.job_name for jf in files] == ["web"]
 
 
+def test_find_spec_files_skips_variable_specs(tmp_path: Path) -> None:
+    """Verify a variable spec (*.nv.hcl) is not listed as a job or volume spec."""
+    # Given a directory with a job file and a variable spec
+    (tmp_path / "web.hcl").write_text('job "web" {}\n', encoding="utf-8")
+    (tmp_path / "web.nv.hcl").write_text('path = "nomad/jobs/web"\n', encoding="utf-8")
+    # When listing spec files
+    files = find_spec_files([tmp_path])
+    # Then only the job file is returned
+    assert files == [tmp_path / "web.hcl"]
+
+
 def test_load_job_directories_reads_table(tmp_path: Path) -> None:
     """Verify the [jobs] directories list is read and ~ is expanded."""
     # Given an nd config file with a [jobs] table
