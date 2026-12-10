@@ -6,6 +6,8 @@ here so they can be adjusted in one place rather than hunted down in situ.
 
 from __future__ import annotations
 
+import re
+
 # --- Nomad connection defaults ---------------------------------------------------------
 # Used when the corresponding env var / config value is not set.
 DEFAULT_NOMAD_ADDRESS = "http://127.0.0.1:4646"
@@ -38,6 +40,18 @@ STOP_TIMEOUT_SECONDS = 120.0
 # --- Job file discovery ----------------------------------------------------------------
 # Globs used to find Nomad job specs inside each configured directory.
 JOB_FILE_GLOBS = ["*.hcl", "*.nomad"]
+# Variable specs also match `JOB_FILE_GLOBS`, so job and volume discovery skip them
+JOB_FILE_EXCLUDED_SUFFIXES = (".nv.hcl",)
+# Globs for Nomad variable specs
+VARIABLE_FILE_GLOBS = ["*.nv.hcl", "*.nv.json"]
+# Namespace of a variable spec that sets none
+DEFAULT_NAMESPACE = "default"
+# Namespace value that lists every namespace; never valid for a write
+WILDCARD_NAMESPACE = "*"
+# Nomad's limit on a variable path: letters, digits, and `-_~/`, up to 128 characters
+VARIABLE_PATH_PATTERN = re.compile(r"[a-zA-Z0-9\-_~/]{1,128}")
+# Nomad's limit on a namespace name: letters, digits, and `-`, up to 128 characters
+NAMESPACE_PATTERN = re.compile(r"[a-zA-Z0-9-]{1,128}")
 
 # --- Status dashboard ------------------------------------------------------------------
 # Minimum terminal width at which `nd status --hosts` lays its per-host panels into two

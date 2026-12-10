@@ -173,6 +173,29 @@ def volume_files(tmp_path: Path) -> Callable[[str], Path]:
 
 
 @pytest.fixture
+def variable_files(tmp_path: Path) -> Callable[[str, str, dict[str, str]], Path]:
+    """Configure a variable spec directory in the nd config and return a spec-file writer.
+
+    Call the writer as `write("web", "nomad/jobs/web", {"KEY": "value"})` to create
+    `web.nv.hcl` with that `path` and `items`; it returns the file's path.
+
+    Returns:
+        Callable[[str, str, dict[str, str]], Path]: The variable-spec writer.
+    """
+    directory = tmp_path / "variables"
+    directory.mkdir()
+    _configure_directory("variables", directory)
+
+    def _write(name: str, path: str, items: dict[str, str]) -> Path:
+        spec_file = directory / f"{name}.nv.hcl"
+        body = "".join(f'  {key} = "{value}"\n' for key, value in items.items())
+        spec_file.write_text(f'path = "{path}"\nitems {{\n{body}}}\n', encoding="utf-8")
+        return spec_file
+
+    return _write
+
+
+@pytest.fixture
 def nomad_env(monkeypatch: pytest.MonkeyPatch) -> str:
     """Point `NomadConfig.resolve()` at the mock cluster through `NOMAD_ADDR`.
 
