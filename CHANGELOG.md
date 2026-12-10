@@ -1,3 +1,9 @@
+## v0.10.0 (2026-12-10)
+
+### Feat
+
+- **var**: add commands to manage Nomad variables (#30)
+
 ## v0.9.0 (2026-12-03)
 
 ### Feat
