@@ -9,6 +9,7 @@ import typer
 from nclutils import pp
 
 from nd.ui.prompts import select_many, select_one
+from nd.ui.text import strip_terminal_controls
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -111,6 +112,44 @@ async def select_targets[T](
     return targets
 
 
+async def select_target[T](
+    items: list[T],
+    name_arg: str,
+    *,
+    name_of: Callable[[T], str],
+    label_of: Callable[[T], str],
+    prompt: str,
+    miss_noun: str,
+) -> T:
+    """Resolve a command's name argument to the one item it acts on.
+
+    The single-select sibling of ``select_targets``: a lone match is selected, several
+    matches are offered for a single choice. The terminal cases end the command here.
+
+    Args:
+        items: Every item the command could act on.
+        name_arg: The name substring the user typed.
+        name_of: The name that ``name_arg`` is matched against.
+        label_of: Each item's prompt line.
+        prompt: The single-select question.
+        miss_noun: What the items are, for the ``No <miss_noun> matching '<name>'`` error.
+
+    Returns:
+        T: The selected item.
+
+    Raises:
+        typer.Exit: With code 0 when the user cancels, or code 1 after reporting that
+            ``name_arg`` matched no item.
+    """
+    resolution = resolve_targets(items, name_arg, name_of=name_of)
+    target = await select_one_candidate(resolution, prompt, label_of=label_of)
+    if target is None:
+        if resolution.candidates:
+            raise typer.Exit(0)
+        _exit_without_match(name_arg, miss_noun=miss_noun)
+    return target
+
+
 def match_targets[T](
     items: list[T], name_arg: str, *, name_of: Callable[[T], str], miss_noun: str
 ) -> list[T]:
@@ -137,7 +176,7 @@ def match_targets[T](
 
 
 def _exit_without_match(name_arg: str | None, *, miss_noun: str) -> NoReturn:
-    pp.error(f"No {miss_noun} matching '{name_arg}'")
+    pp.error(f"No {miss_noun} matching '{strip_terminal_controls(str(name_arg))}'")
     raise typer.Exit(1)
 
 

@@ -6,12 +6,13 @@ an internal refactor cannot change what scripts and agents parse.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime  # noqa: TC003  msgspec resolves field types at runtime
 from typing import TYPE_CHECKING
 
 import msgspec
 
 from nd.commands.status.report import correlate_nodes
+from nd.ui.duration import datetime_from_nanoseconds
 
 if TYPE_CHECKING:
     from nd.commands.status.job_detail import AllocDetail, JobDetail, TaskRow
@@ -358,17 +359,8 @@ def _host_job_json(row: HostJobRow) -> HostJobJson:
         type=row.job_type,
         group=row.group,
         status=row.status,
-        started_at=_started_at(row.run_start_ns),
+        started_at=datetime_from_nanoseconds(row.run_start_ns),
     )
-
-
-def _started_at(run_start_ns: int) -> datetime | None:
-    """Turn a nanosecond start anchor into a UTC time, or None when Nomad gave none."""
-    if run_start_ns <= 0:
-        return None
-    # Integer math, because a float of unix nanoseconds cannot hold every microsecond.
-    seconds, nanos = divmod(run_start_ns, 10**9)
-    return datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=nanos // 1000)
 
 
 def build_job_details_json(jobs: list[JobDetail]) -> JobDetailsJson:
@@ -405,7 +397,7 @@ def _allocation_detail_json(alloc: AllocDetail) -> AllocationDetailJson:
         group=alloc.group,
         node=alloc.node_name,
         status=alloc.status,
-        started_at=_started_at(alloc.run_start_ns),
+        started_at=datetime_from_nanoseconds(alloc.run_start_ns),
         ports=[
             PortJson(label=port.label, host=port.host, port=port.port, services=port.services)
             for port in alloc.ports

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from nd.ui.duration import fmt_elapsed, fmt_uptime
+from nd.ui.duration import fmt_age, fmt_elapsed, fmt_uptime
 
 _NOW_S = 1_000_000.0
 
@@ -49,3 +51,20 @@ def test_fmt_uptime_buckets(age_s: int, expected: str) -> None:
 def test_fmt_uptime_non_positive(submit_ns: int) -> None:
     """Verify missing or future submit times render as a dash."""
     assert fmt_uptime(submit_time_ns=submit_ns, now_s=_NOW_S) == "-"
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [
+        pytest.param(timedelta(minutes=5, seconds=30), "5m", id="past"),
+        pytest.param(timedelta(seconds=-30), "-", id="future"),
+    ],
+)
+def test_fmt_age_measures_from_since_to_now(age: timedelta, expected: str) -> None:
+    """Verify the age of a datetime renders as a compact duration, or a dash in the future."""
+    # Given a fixed current time
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    # When formatting a moment `age` before it
+    result = fmt_age(now - age, now=now)
+    # Then the duration is compact, and a future moment is a dash
+    assert result == expected

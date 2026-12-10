@@ -9,7 +9,7 @@ import hcl2
 from lark.exceptions import LarkError
 from nclutils import pp
 
-from nd.hcl import find_job_block, is_literal_name
+from nd.hcl import find_job_block, first_block, is_literal_name, unquote
 from nd.jobfiles import find_spec_files
 from nd.nomad.config import load_config_directories
 
@@ -22,9 +22,6 @@ DEFAULT_CAPABILITIES: list[dict[str, str]] = [
     {"access_mode": "multi-node-multi-writer", "attachment_mode": "file-system"}
 ]
 
-# Minimum length for a quoted string (opening quote + content + closing quote)
-_MIN_QUOTED_LENGTH = 2
-
 
 @dataclass(frozen=True)
 class VolumeSpec:
@@ -34,33 +31,6 @@ class VolumeSpec:
     name: str
     capabilities: list[dict[str, str]]
     relative_path: str | None
-
-
-def _first(value: Any) -> Any:  # noqa: ANN401
-    """Unwrap python-hcl2's single-element block list into the block dict.
-
-    python-hcl2 represents a `parameters {}` / `capability {}` block as a one-element
-    list, so the actual mapping lives at index 0.
-    """
-    if isinstance(value, list):
-        return value[0] if value else None
-    return value
-
-
-def _unquote(value: Any) -> Any:  # noqa: ANN401
-    """Unquote a string value parsed by hcl2, preserving non-strings.
-
-    python-hcl2 represents quoted HCL strings with their quote characters included,
-    so we strip them to get the actual string value.
-    """
-    if (
-        isinstance(value, str)
-        and len(value) >= _MIN_QUOTED_LENGTH
-        and value[0] == '"'
-        and value[-1] == '"'
-    ):
-        return value[1:-1]
-    return value
 
 
 def parse_volume_spec(path: Path) -> VolumeSpec | None:
@@ -86,16 +56,16 @@ def parse_volume_spec(path: Path) -> VolumeSpec | None:
         pp.debug(f"Skipping {path}: not parseable as HCL ({exc})")
         return None
 
-    spec_type = _unquote(data.get("type"))
-    spec_name = _unquote(data.get("name"))
+    spec_type = unquote(data.get("type"))
+    spec_name = unquote(data.get("name"))
     # A computed name cannot be registered as a literal volume name
     if spec_type != "host" or not spec_name or not is_literal_name(str(spec_name)):
         return None
 
     capabilities = [
         {
-            "access_mode": _unquote(c.get("access_mode")),
-            "attachment_mode": _unquote(c.get("attachment_mode")),
+            "access_mode": unquote(c.get("access_mode")),
+            "attachment_mode": unquote(c.get("attachment_mode")),
         }
         for c in (data.get("capability") or [])
         if isinstance(c, dict)
@@ -103,8 +73,8 @@ def parse_volume_spec(path: Path) -> VolumeSpec | None:
         and c.get("attachment_mode") is not None
     ] or [dict(c) for c in DEFAULT_CAPABILITIES]
 
-    params = _first(data.get("parameters"))
-    relative_path = _unquote(params.get("relative_path")) if isinstance(params, dict) else None
+    params = first_block(data.get("parameters"))
+    relative_path = unquote(params.get("relative_path")) if isinstance(params, dict) else None
 
     return VolumeSpec(
         path=path,

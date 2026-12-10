@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from nd.ui.text import plural
+
+
+def datetime_from_nanoseconds(nanoseconds: int) -> datetime | None:
+    """Turn a Nomad timestamp in nanoseconds since the epoch into a UTC time.
+
+    Args:
+        nanoseconds: The timestamp; 0 or less means Nomad gave none.
+
+    Returns:
+        datetime | None: The time, or None when Nomad gave none.
+    """
+    if nanoseconds <= 0:
+        return None
+    # Integer math, because a float of unix nanoseconds cannot hold every microsecond
+    seconds, remainder = divmod(nanoseconds, 1_000_000_000)
+    return datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=remainder // 1000)
 
 
 def fmt_elapsed(seconds: float) -> str:
@@ -31,7 +49,24 @@ def fmt_uptime(submit_time_ns: int, now_s: float) -> str:
     """
     if submit_time_ns <= 0:
         return "-"
-    seconds = int(now_s - submit_time_ns / 1_000_000_000)
+    return _fmt_compact(int(now_s - submit_time_ns / 1_000_000_000))
+
+
+def fmt_age(since: datetime, *, now: datetime) -> str:
+    """Format the time from `since` to `now` as a compact duration, as `fmt_uptime` does.
+
+    Args:
+        since: The earlier moment, such as when a variable was last modified.
+        now: The current time; aware when `since` is aware.
+
+    Returns:
+        str: The duration, or ``-`` when `since` is in the future.
+    """
+    return _fmt_compact(int((now - since).total_seconds()))
+
+
+def _fmt_compact(seconds: int) -> str:
+    """Collapse a duration to its two most significant units, or ``-`` when it is negative."""
     if seconds < 0:
         return "-"
     days, rem = divmod(seconds, 86400)
