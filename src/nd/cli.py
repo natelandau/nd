@@ -23,6 +23,7 @@ from nd.commands import (
     status,
     stop,
     update,
+    var,
     volume,
 )
 from nd.commands import list as list_cmd
@@ -107,6 +108,7 @@ app.add_typer(exec.app, name="exec")
 app.add_typer(signal.app, name="signal")
 app.add_typer(restart.app, name="restart")
 app.add_typer(volume.app, name="volume")
+app.add_typer(var.app, name="var")
 
 
 @dataclass

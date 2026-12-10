@@ -9,6 +9,7 @@ no caller can mistake an unanswerable prompt for a decision the user made.
 from __future__ import annotations
 
 import asyncio
+import getpass
 import sys
 from typing import cast
 
@@ -135,3 +136,17 @@ async def confirm(question: str, *, remedy: str) -> bool:
     require_prompt(what="Confirmation", remedy=remedy)
     answer = await select_one([("Yes", True), ("No", False)], question)
     return bool(answer)
+
+
+async def prompt_secret(label: str, *, remedy: str) -> str:
+    """Read a value from the terminal without echoing it.
+
+    Args:
+        label: What is being asked for, shown before the cursor and in the error.
+        remedy: What the user can do instead when the session cannot show the prompt.
+
+    Returns:
+        str: The text typed, with no trailing newline.
+    """
+    require_prompt(what=label, remedy=remedy)
+    return await asyncio.to_thread(getpass.getpass, f"{label}: ")

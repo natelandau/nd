@@ -5,8 +5,8 @@
 A friendly command-line tool for managing a Nomad cluster.
 
 `nd` wraps the Nomad HTTP API and the local `nomad` binary in a small set of
-task-focused commands. The commands connect the job and volume files on your disk to
-the live cluster. You refer to jobs and volumes by name, and `nd` finds the
+task-focused commands. The commands connect the job, volume, and variable files on your
+disk to the live cluster. You refer to jobs and volumes by name, and `nd` finds the
 allocation ID and task name for you.
 
 ## Features
@@ -20,6 +20,9 @@ allocation ID and task name for you.
   allocation, and task when the choice is ambiguous.
 - Dynamic host volume management: register, delete, and list host volumes across
   every eligible node.
+- Nomad variable management: compare variable files with the cluster, read, set,
+  and delete variables, and push files when you choose. Values never appear in
+  tables or error messages.
 - Standard `NOMAD_*` environment variables work by default, with an optional
   config file for settings you do not want to retype.
 
@@ -99,11 +102,15 @@ directories = ["~/homelab/jobs"]
 # Directories nd searches for host volume spec files.
 [volumes]
 directories = ["~/homelab/volumes"]
+
+# Directories nd searches for variable spec files (*.nv.hcl and *.nv.json).
+[variables]
+directories = ["~/homelab/variables"]
 ```
 
-The `[jobs]` and `[volumes]` directory lists power the file-aware commands. Without
-them, `list`, `plan`, `run`, `update`, and the `volume` commands have nothing to
-discover.
+The `[jobs]`, `[volumes]`, and `[variables]` directory lists power the file-aware
+commands. Without them, `list`, `plan`, `run`, `update`, and the `volume` and `var`
+commands have nothing to discover.
 
 ## Quick start
 
@@ -162,6 +169,12 @@ Run `nd --help`, or `nd <command> --help`, for the full option list at any time.
 | `nd volume register [NAME]` | Register host volumes on every eligible node.                                     |
 | `nd volume delete [NAME]`   | Delete registered host volumes matching the selected specs.                       |
 | `nd volume list [NAME]`     | List host volume specs and where each is registered.                              |
+| `nd var list [NAME]`        | Compare cluster variables with spec files. Shows key names, never values.         |
+| `nd var get NAME [KEY]`     | Read a variable, values included. With `KEY`, print only that value.              |
+| `nd var set PATH KEY=VALUE` | Set keys in a variable and keep its other keys. Creates the variable if needed.   |
+| `nd var unset NAME KEY`     | Remove keys from a variable.                                                      |
+| `nd var delete [NAME]`      | Delete variables from the cluster, after a confirmation.                          |
+| `nd var push [NAME]`        | Write spec file variables to the cluster.                                         |
 
 ### Targeting jobs by name
 
@@ -427,6 +440,110 @@ nd volume delete data --force      # delete without a prompt
 nd volume delete data --dry-run    # preview what would be deleted
 ```
 
+### Managing variables
+
+`nd var` compares [Nomad variables](https://developer.hashicorp.com/nomad/docs/concepts/variables)
+with spec files, and reads, sets, pushes, and deletes them. A spec file names a
+variable path and its items. nd finds spec files in the `[variables]` directories
+of your config file. A file ending in `.nv.hcl` uses HCL, and a file ending in
+`.nv.json` uses JSON.
+
+```hcl
+# web.nv.hcl
+path      = "nomad/jobs/web"
+namespace = "default"
+
+items {
+  api_key = "s3cret"
+  db_host = "db.example.com"
+}
+```
+
+```json
+{
+  "path": "nomad/jobs/web",
+  "namespace": "default",
+  "items": { "api_key": "s3cret", "db_host": "db.example.com" }
+}
+```
+
+The `path` can use letters, digits, `-`, `_`, `~`, and `/`, up to 128 characters.
+The `namespace` can use letters, digits, and `-`, up to 128 characters. Every item
+value must be a string. A file without `namespace` writes to `default`. The
+environment, the config file, and `--namespace` never change the namespace a file
+writes to. In a `.nv.json` file, the field names `path`, `namespace`, and `items`
+match in any case. nd skips a file that has a problem and prints a warning. The
+warning names the file and the reason, never a value.
+
+nd reads each value as `nomad var put` stores it from the same file. A heredoc keeps
+its text as written. In a `<<-` heredoc, nd removes the indentation of the closing
+marker from each line, but only if every line starts with that indentation. If one
+line does not, nd keeps every line as written.
+
+nd skips a `.nv.hcl` file with a warning if it cannot read a value exactly. This
+occurs for a template expression such as `${file:/path}`, for a backslash inside
+`${...}`, and for a heredoc that contains `${` or `%{`. Use the `.nv.json` form for
+values that contain template syntax, such as `${...}` or `%{...}`.
+
+`nd var list` shows each variable with one of five states:
+
+| State        | Meaning                                                           |
+| ------------ | ----------------------------------------------------------------- |
+| `in sync`    | The cluster variable has the same keys and values as its file.    |
+| `differs`    | The cluster variable and its file have different keys or values.  |
+| `not pushed` | A spec file exists, but the variable is not in the cluster.       |
+| `no file`    | The variable is in the cluster, but no spec file describes it.    |
+| `unknown`    | The cluster refuses to show the items, so nd cannot compare them. |
+
+If the variables are in more than one namespace, `nd var list` shows each path as
+`namespace/path`. Only `nd var get` prints values. `list`, dry runs, confirmations,
+and error messages show key names only.
+
+`nd var list`, `get`, `set`, `unset`, and `delete` use the namespace from
+`--namespace`. If you do not give the flag, they use the namespace from the
+environment or the config file, and then `default`. `list` and `get` accept `*` to
+read every namespace. `set`, `unset`, and `delete` change one namespace, so they
+fail with `*`.
+
+`nd var push` makes a variable match its file exactly. Keys that the file lacks are
+removed from the cluster variable. If a push removes keys, nd lists them and asks
+for confirmation, unless you pass `--force` (`-f`). Use `--all` to push every spec
+file without the selection prompt, and `--dry-run` (`-n`) to see the key changes
+without a write.
+
+`nd var set` changes only the keys you name and keeps the other keys. It creates the
+variable if it does not exist. Each argument takes one of four forms:
+
+| Form           | Stored value                                                      |
+| -------------- | ----------------------------------------------------------------- |
+| `KEY=VALUE`    | The literal text `VALUE`.                                         |
+| `KEY=@FILE`    | The exact contents of `FILE`, including a trailing newline.       |
+| `KEY=-`        | The exact text read from stdin, including a trailing newline.     |
+| `KEY`          | The text you type at a prompt that does not echo it.              |
+
+`nd var unset` removes the keys you name. It fails without a write if a key is not in
+the variable. Nomad does not store a variable with no items, so removing every key
+fails. Use `nd var delete` to remove the variable.
+
+If a spec file describes the variable and the result of `set` or `unset` holds other
+items than the file, nd prints a warning. The next `nd var push` of that file
+restores the items of the file.
+
+`nd var delete` removes a variable from the cluster and confirms first unless you
+pass `--force`. It leaves the spec file on disk, so `nd var push` recreates the
+variable from that file. Every write sends the index that nd read, so a write fails
+if the variable changed in the meantime. nd reports the failure and does not retry.
+
+```bash
+nd var list                              # compare every variable with its file
+nd var push --all --dry-run              # preview the key changes
+nd var push web                          # write one file, confirm before removals
+nd var set nomad/jobs/web api_key=@key.txt db_host=db.example.com
+nd var get nomad/jobs/web api_key        # print one value, with no trailing newline
+nd var unset nomad/jobs/web db_host
+nd var delete nomad/jobs/web --force
+```
+
 ### Running from scripts and cron
 
 Every prompt needs a real terminal on both stdin and stdout. Off one, `nd` fails with
@@ -434,6 +551,10 @@ a non-zero exit and names the flag or argument that makes the choice for it,
 rather than assuming an answer. So a scripted run must resolve its own choices: name
 the job or volume instead of relying on the picker, and pass `--force` (or `--clean`
 for `nd run`'s dead-job cleanup) to skip a confirmation.
+
+For variables, give `nd var set` each value as `KEY=VALUE`, `KEY=@FILE`, or `KEY=-`,
+because a bare `KEY` prompts for the value. Name a variable or pass `--all` to
+`nd var push`, and pass `--force` to `nd var push` and `nd var delete`.
 
 ```bash
 nd stop web --force        # works unattended
@@ -460,8 +581,9 @@ naming a job with one running allocation is enough.
 
 ### JSON output for scripts and agents
 
-Add `--json` to `nd list`, or to `nd status` with a job name, `--hosts`, `--usage`, or
-none of them, to get the result as one JSON document. Stdout holds only the JSON.
+Add `--json` to `nd list`, `nd var list`, or `nd var get NAME`, or to `nd status` with
+a job name, `--hosts`, `--usage`, or none of them, to get the result as one JSON
+document. Stdout holds only the JSON.
 Errors and `-v` output go to stderr, so you can pipe stdout to `jq`.
 
 | Command                    | Output                                                                                                                                                                                                                                                                  |
@@ -471,6 +593,8 @@ Errors and `-v` output go to stderr, so you can pipe stdout to `jq`.
 | `nd status --hosts --json` | The same object, with a `hosts` array. Each host has a `role` (`client`, `server`, or `leader`) and lists its jobs with a `started_at` time, or `null` when Nomad has none. `id` is `null` for a server with no client agent.                                           |
 | `nd status --usage --json` | The same object, with a `usage` array. Each host has its CPU and memory use, and a `tasks` array with each task's `cpu_mhz`, `memory_bytes`, and `memory_limit_bytes`. `cpu_capacity_mhz` excludes the CPU reserved for the OS. A figure is `null` when Nomad has none. |
 | `nd status NAME --json`    | An object with only a `jobs` array. Each matching job has its `namespace`, `urls`, and `allocations`. Each allocation has `ports` and `tasks`. Logs are omitted.                                                                                                        |
+| `nd var list --json`       | An array of `{path, namespace, state, keys, job, modified, file}`. `keys` holds key names, never values. `job`, `modified`, and `file` are `null` when there is no job, cluster variable, or spec file.                                                                  |
+| `nd var get NAME --json`   | An object with the variable's `path`, `namespace`, and `items`, values included. `--json` cannot be used with `KEY`.                                                                                                                                                     |
 
 Each job in `nd status --json` has two statuses. `status` is the status that `nd`
 shows, and it can be `degraded`. `nomad_status` is the status that Nomad reports.

@@ -41,6 +41,8 @@ Async `NomadClient` facade -> per-resource namespaces (`client.jobs`, `client.no
 
 Discovered from directories in `$XDG_CONFIG_HOME/nd/config.toml`. Both kinds share `*.hcl`/`*.nomad`, so classify by content: `type = "host"` -> volume spec (`parse_volume_spec()`, `python-hcl2`), top-level `job` block -> job (`find_job_block()` in `hcl.py`, which follows HCL syntax). A job name that is computed (`${...}`) or unreadable is None and cannot be selected; a volume with a computed name is skipped. Match files to cluster jobs with `match_jobs_to_files()`, not by name: a job block can set an ID or name that differs from its label.
 
+Variable spec files (`*.nv.hcl`, `*.nv.json`) live in `[variables]` directories and are found by `discover_variable_files()`. Job and volume discovery skips them.
+
 `src/nd/binary/` wraps the local `nomad` binary because the HTTP API cannot parse HCL2 or run the raw-TTY exec protocol. Build with `NomadBinary.create(config)`, once per command. It provides `validate`, `validate_all` (concurrent), `plan`, `compile_to_json` (HCL -> JSON for `client.jobs.register()`; `compile_job` is its async form), `exec_command`. Everything else uses the API client.
 
 ## Console output
@@ -69,8 +71,8 @@ Match the existing commands: optional `NAME` substring argument and `--dry-run /
 - `commands/_orchestration.py`: `Outcome`/`Severity` for multi-target results, `run_outcome_rows` (live rows, report, exit code), `request_all` (`--detach` fan-out), `confirm_jobs`.
 - `commands/_interrupt.py`: `GracefulInterrupt`, for a command that must not stop halfway. First Ctrl-C lets work finish, second cancels it. Return `INTERRUPTED_EXIT_CODE` (`constants.py`), and say what Ctrl-C does through `run_outcome_rows(interrupt_hint=...)`. Example: `_recreate` in `update.py`.
 - `commands/_lifecycle.py`: `watch_deploy`, `stop_and_wait`, `poll_until` (deadline poll loop), `task_lifecycle`.
-- `ui/`: styles (`meter`, `usage_style`, `STATUS_DOT`), `units.fmt_bytes`/`units.fmt_mhz`, panels, prompts (`confirm`, `select_one`, `select_many`), durations, `text.plural`, `text.short_id`, `text.untrusted_markup` and `text.strip_terminal_controls` (required for task logs, events, and other workload text), `live_panel.run_rows` (concurrent per-target rows), `links.WebUi` and `links.file_link` (clickable job, node, and file names; pass `WebUi.job` the job's namespace), `links.url_link` and `links.address_link` (clickable URL and `host:port`; return `Text`, not markup).
-- `targets/`: `select_targets` (substring match, multi-select, exits on no match), `match_targets` (every substring match without a prompt, for `--json`; exits on no match), `job_file_label`; `alloc_target.py`: `resolve_alloc_task` (one job/alloc/task), `resolve_allocation` (job/alloc only, no task prompt), `resolve_task_in_every_alloc` (one task in every running alloc). Each returns None when there is nothing to act on or the user cancels (exit 0), and raises `SelectionError` or `PromptUnavailableError`, which `main()` turns into exit 1.
+- `ui/`: styles (`meter`, `usage_style`, `STATUS_DOT`), `units.fmt_bytes`/`units.fmt_mhz`, panels, prompts (`confirm`, `select_one`, `select_many`, `prompt_secret` for hidden input), durations, `text.plural`, `text.short_id`, `text.untrusted_markup` and `text.strip_terminal_controls` (required for task logs, events, and other workload text), `live_panel.run_rows` (concurrent per-target rows), `links.WebUi` and `links.file_link` (clickable job, node, and file names; pass `WebUi.job` the job's namespace), `links.url_link` and `links.address_link` (clickable URL and `host:port`; return `Text`, not markup).
+- `targets/`: `select_targets` (substring match, multi-select, exits on no match), `select_target` (its single-select sibling), `match_targets` (every substring match without a prompt, for `--json`; exits on no match), `job_file_label`; `alloc_target.py`: `resolve_alloc_task` (one job/alloc/task), `resolve_allocation` (job/alloc only, no task prompt), `resolve_task_in_every_alloc` (one task in every running alloc). Each returns None when there is nothing to act on or the user cancels (exit 0), and raises `SelectionError` or `PromptUnavailableError`, which `main()` turns into exit 1.
 - `nodes.py`: `node_names_by_id`, `map_node_names` (the same map from nodes already listed), `node_label` (name, or short ID when unknown).
 
 ## Testing
@@ -81,11 +83,11 @@ Match the existing commands: optional `NAME` substring argument and `--dry-run /
 - Autouse fixtures in `tests/conftest.py` give each test a fresh `pp` emitter, fail any real DNS lookup or socket connection, and hide the `nomad` binary, so an unmocked request or `NomadBinary.create` fails instead of reaching a real cluster.
 - Fixtures in `tests/conftest.py` (prefer them over patching module internals):
     - `nomad_env`: sets `NOMAD_ADDR` to `NOMAD_TEST_ADDR` for code that calls `NomadConfig.resolve()`.
-    - `job_files` / `volume_files`: write real spec files into a directory listed in the test's nd config, so discovery runs for real.
+    - `job_files` / `volume_files` / `variable_files`: write real spec files into a directory listed in the test's nd config, so discovery runs for real.
     - `fake_nomad_binary`: makes `NomadBinary.create` return a `MagicMock(spec=NomadBinary)`.
     - `interactive_session`: acts as a terminal; set the returned `PromptAnswers` (`choice=False` declines a confirmation).
 - `tests/helpers.py`: `NOMAD_TEST_ADDR`, `run_with_client` (drive client-backed async code), `async_return`, `discard_panel_update`, `capture_output`.
-- `tests/builders.py`: model builders with valid defaults (`job_stub`, `alloc_stub`, `node_stub`, ...). Mock a response body with `to_payload(job_stub("web"))`. Add a builder here instead of a file-local one. Keep literal JSON only in tests of decoding.
+- `tests/builders.py`: model builders with valid defaults (`job_stub`, `alloc_stub`, `node_stub`, `variable`, `variable_metadata`, ...). Mock a response body with `to_payload(job_stub("web"))`. Add a builder here instead of a file-local one. Keep literal JSON only in tests of decoding.
 - Mock Nomad with respx through the `httpx2_mock` fixture (`pytest-httpx2`). Full-URL routes; pagination via `side_effect=[httpx.Response(...), ...]`, using the `httpx` that respx bundles, not `httpx2`. Simulated transport failure: the reverse, `side_effect=httpx2.ConnectError(...)`, since `AsyncTransport` maps only `httpx2` errors.
 - No async pytest plugin: drive async code with `asyncio.run(...)` from sync tests.
 - pytest-randomly shuffles test order and reseeds `random` each run. A failure that depends on order: rerun with the seed from the header, `uv run duty test -p randomly --randomly-seed=<seed>`.
