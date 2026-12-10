@@ -48,6 +48,18 @@ class NomadNotFoundError(NomadHTTPError):
     """HTTP 404: unknown resource."""
 
 
+class NomadConflictError(NomadHTTPError):
+    """HTTP 409: the request conflicts with the current state of the resource."""
+
+
+class VariableConflictError(NomadError):
+    """Raised when a variable changed between nd reading it and writing or deleting it."""
+
+
+class VariableLockedError(NomadError):
+    """Raised when a variable is held by a lock, which nd never writes through or deletes."""
+
+
 class NomadLogNotFoundError(NomadNotFoundError):
     """HTTP 404: the task has written no log yet, as opposed to one that cannot be reached."""
 

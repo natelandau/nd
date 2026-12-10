@@ -6,6 +6,7 @@ from nd.nomad.errors import (
     NomadAuthError,
     NomadBadRequestError,
     NomadConfigError,
+    NomadConflictError,
     NomadConnectionError,
     NomadDecodeError,
     NomadError,
@@ -13,6 +14,8 @@ from nd.nomad.errors import (
     NomadLogNotFoundError,
     NomadNotFoundError,
     NomadServerError,
+    VariableConflictError,
+    VariableLockedError,
 )
 
 __all__ = [
@@ -21,6 +24,7 @@ __all__ = [
     "NomadClient",
     "NomadConfig",
     "NomadConfigError",
+    "NomadConflictError",
     "NomadConnectionError",
     "NomadDecodeError",
     "NomadError",
@@ -28,4 +32,6 @@ __all__ = [
     "NomadLogNotFoundError",
     "NomadNotFoundError",
     "NomadServerError",
+    "VariableConflictError",
+    "VariableLockedError",
 ]

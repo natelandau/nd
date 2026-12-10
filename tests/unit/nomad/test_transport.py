@@ -11,8 +11,10 @@ import respx
 from nd.nomad.config import NomadConfig
 from nd.nomad.errors import (
     NomadAuthError,
+    NomadConflictError,
     NomadConnectionError,
     NomadDecodeError,
+    NomadHTTPError,
     NomadNotFoundError,
     NomadServerError,
 )
@@ -91,6 +93,40 @@ def test_request_maps_http_error_status(status, expected, httpx2_mock: respx.Rou
         asyncio.run(run())
     assert exc_info.value.status_code == status
     assert exc_info.value.path == "/nodes"
+
+
+@pytest.mark.parametrize(
+    ("status", "redact_conflict_body", "body_in_message"),
+    [(409, True, False), (400, True, True), (409, False, True)],
+)
+def test_http_error_message_omits_body_only_for_redacted_conflict(
+    httpx2_mock: respx.Router,
+    status: int,
+    redact_conflict_body: bool,  # noqa: FBT001
+    body_in_message: bool,  # noqa: FBT001
+):
+    """Verify only a redacted 409 leaves out the response body, while other errors keep Nomad's text."""
+    # Given an error response whose body holds a secret
+    httpx2_mock.get(f"{NOMAD_TEST_ADDR}/v1/var/web").respond(
+        status, text='{"Items":{"k":"s3cret"}}'
+    )
+    transport = AsyncTransport(NomadConfig(address=NOMAD_TEST_ADDR))
+
+    # When the request runs
+    async def run() -> None:
+        try:
+            await transport.request("GET", "/var/web", redact_conflict_body=redact_conflict_body)
+        finally:
+            await transport.aclose()
+
+    # Then the body is in the message unless a 409 is redacted, and always on the error
+    with pytest.raises(NomadHTTPError) as exc_info:
+        asyncio.run(run())
+    exc = exc_info.value
+    assert exc.status_code == status
+    assert isinstance(exc, NomadConflictError) is (status == 409)
+    assert ("s3cret" in str(exc)) is body_in_message
+    assert "s3cret" in exc.body
 
 
 async def _request_once(transport: AsyncTransport) -> None:
